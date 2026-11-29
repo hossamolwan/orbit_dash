@@ -104,6 +104,40 @@ The current implementation supports independent reads and revision-checked write
 
 Bootstrap needs a reliable way to distinguish a truly absent local domain from a default produced by store initialization. `LocalDataPreflight` already reports local presence for existing preference domains but does not currently classify a versioned sync projection as present/missing/invalid. Add that distinction in the future coordinator or mapper integration. The local-only player and authenticated UID are distinct account scopes; transferring local-only data into a newly authenticated account should be deliberate and should not happen merely because a sign-in succeeded.
 
+## Pure reconciliation implementation status (Milestone 4)
+
+`lib/player_sync_reconciliation.dart` provides independent pure functions:
+`reconcilePlayerSyncProgress` and `reconcilePlayerSyncInventory`. Each accepts
+the existing `PlayerSyncDecodeResult<T>` for local and cloud inputs, so
+`missing`, `valid`, and `invalid` remain distinct. Results report a typed
+status (`merged`, `localOnly`, `cloudOnly`, `bootstrapRequired`, or
+`invalidInput`), source, optional valid contract value, validation issues, and
+whether the value is suitable for a later application decision. A bootstrap
+result contains the explicit contract defaults; it does not initialize or
+persist anything.
+
+Progress uses `max` for high score, all three counters, and max orbit when both
+inputs are valid. It preserves the sole valid input unchanged. Counters are
+never summed. Inventory unions ownership and preserves each valid local
+equipped selection when both snapshots are valid; the cloud-only case retains
+cloud selections, and defaults are returned only for the explicit
+missing/missing bootstrap outcome. The result exposes immutable ownership
+additions by source and per-slot selection decisions. Contract construction
+validates catalog membership, slot matching, default ownership, and equipped
+ownership for the merged Inventory.
+
+Either invalid input blocks its entire domain and yields no value. The engine
+does not fall back to the other input or defaults, and does not repair or
+partially apply invalid data. Progress and Inventory functions are separate,
+so a blocked Inventory result does not prevent a caller from using a valid
+Progress result. Existing decode results expose validation issues but do not
+carry raw malformed payloads; a future caller/recovery layer must retain raw
+source data separately if it needs byte-for-byte recovery. The engine itself
+has no persistence, Firebase, authentication, lifecycle, coordinator, or
+store-application behavior.
+
+Focused coverage is in `test/player_sync_reconciliation_test.dart`.
+
 ## Failure and recovery policy
 
 | Failure | Policy |
