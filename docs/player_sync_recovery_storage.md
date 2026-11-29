@@ -70,3 +70,10 @@ before deletion. The service cannot guarantee transactionality if an
 independent writer changes the same key between confirmation re-read and
 delete. M6.6 adds no UI, cleanup/retention policy, bulk deletion, restoration,
 or synchronization behavior.
+
+M6.7 adds a pure lifecycle retention planner documented in
+`player_sync_raw_snapshot_lifecycle.md`. It evaluates Progress and Inventory
+separately against the shared maximum of 10 records per domain. It returns
+retention information and explicitly labeled review candidates only; it has no
+store access and never authorizes or performs deletion. The M6.6 scoped
+deletion service remains the only raw snapshot deletion path.

@@ -20,6 +20,31 @@ enum PlayerSyncRawSnapshotFailure {
 
 enum PlayerSyncRawSnapshotScopeKind { authenticatedUid, local }
 
+/// Opaque identity binding for catalog metadata. It exposes scope kind but
+/// never the UID, and lets downstream pure evaluators match the catalog to the
+/// identity snapshot without inspecting storage again.
+final class PlayerSyncRawSnapshotScopeBinding {
+  const PlayerSyncRawSnapshotScopeBinding._(this._scopeId, this.scopeKind);
+
+  final String _scopeId;
+  final PlayerSyncRawSnapshotScopeKind scopeKind;
+
+  static PlayerSyncRawSnapshotScopeBinding? forIdentity(
+    PlayerIdentitySnapshot identity,
+  ) {
+    final scope = _resolveScope(identity);
+    if (scope == null) return null;
+    return PlayerSyncRawSnapshotScopeBinding._(scope.$1, scope.$2);
+  }
+
+  bool matches(PlayerIdentitySnapshot identity) {
+    final other = forIdentity(identity);
+    return other != null &&
+        _scopeId == other._scopeId &&
+        scopeKind == other.scopeKind;
+  }
+}
+
 class PlayerSyncRawSnapshotResult {
   const PlayerSyncRawSnapshotResult._({this.snapshot, this.failure});
 
@@ -210,10 +235,16 @@ final class PlayerSyncRawSnapshotCatalogResult {
     required this.domain,
     required this.status,
     required Iterable<PlayerSyncRawSnapshotInspection> records,
+    this.scopeKind,
+    this.scopeBinding,
   }) : records = List.unmodifiable(records);
 
   final RecoveryDomain domain;
   final PlayerSyncRawSnapshotCatalogStatus status;
+
+  /// Present when catalog validation resolved the authenticated/local scope.
+  final PlayerSyncRawSnapshotScopeKind? scopeKind;
+  final PlayerSyncRawSnapshotScopeBinding? scopeBinding;
   final List<PlayerSyncRawSnapshotInspection> records;
   bool get isComplete => status == PlayerSyncRawSnapshotCatalogStatus.complete;
 }
@@ -237,17 +268,29 @@ final class PlayerSyncRawSnapshotCatalog {
       return _catalogResult(PlayerSyncRawSnapshotCatalogStatus.invalidIdentity);
     }
     if (recoveryStore.playerUid != scope.$1) {
-      return _catalogResult(PlayerSyncRawSnapshotCatalogStatus.storeScopeMismatch);
+      return _catalogResult(
+        PlayerSyncRawSnapshotCatalogStatus.storeScopeMismatch,
+        scopeKind: scope.$2,
+        scopeBinding: PlayerSyncRawSnapshotScopeBinding._(scope.$1, scope.$2),
+      );
     }
     if (recoveryStore.domain != domain) {
-      return _catalogResult(PlayerSyncRawSnapshotCatalogStatus.domainMismatch);
+      return _catalogResult(
+        PlayerSyncRawSnapshotCatalogStatus.domainMismatch,
+        scopeKind: scope.$2,
+        scopeBinding: PlayerSyncRawSnapshotScopeBinding._(scope.$1, scope.$2),
+      );
     }
 
     late final List<RecoveryRecordId> recordIds;
     try {
       recordIds = await recoveryStore.listRecordIds();
     } catch (_) {
-      return _catalogResult(PlayerSyncRawSnapshotCatalogStatus.discoveryFailed);
+      return _catalogResult(
+        PlayerSyncRawSnapshotCatalogStatus.discoveryFailed,
+        scopeKind: scope.$2,
+        scopeBinding: PlayerSyncRawSnapshotScopeBinding._(scope.$1, scope.$2),
+      );
     }
     final orderedIds = recordIds.toList()
       ..sort((first, second) => first.value.compareTo(second.value));
@@ -258,6 +301,8 @@ final class PlayerSyncRawSnapshotCatalog {
     return PlayerSyncRawSnapshotCatalogResult(
       domain: domain,
       status: PlayerSyncRawSnapshotCatalogStatus.complete,
+      scopeKind: scope.$2,
+      scopeBinding: PlayerSyncRawSnapshotScopeBinding._(scope.$1, scope.$2),
       records: inspections,
     );
   }
@@ -323,10 +368,14 @@ final class PlayerSyncRawSnapshotCatalog {
   }
 
   PlayerSyncRawSnapshotCatalogResult _catalogResult(
-    PlayerSyncRawSnapshotCatalogStatus status,
-  ) => PlayerSyncRawSnapshotCatalogResult(
+    PlayerSyncRawSnapshotCatalogStatus status, {
+    PlayerSyncRawSnapshotScopeKind? scopeKind,
+    PlayerSyncRawSnapshotScopeBinding? scopeBinding,
+  }) => PlayerSyncRawSnapshotCatalogResult(
     domain: domain,
     status: status,
+    scopeKind: scopeKind,
+    scopeBinding: scopeBinding,
     records: const [],
   );
 }

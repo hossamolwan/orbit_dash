@@ -148,3 +148,12 @@ key in the interval between that read and deletion. The operation addresses
 only the one supplied record ID within the already-bound UID/local and domain
 scope. It does not add UI, bulk deletion, retention cleanup, restore/apply,
 migration, or synchronization behavior.
+
+## M6.7 lifecycle planning
+
+`PlayerSyncRawSnapshotLifecycleEvaluator` produces deterministic, per-domain
+retention plans from catalog metadata. The maximum is 10 per domain. It fails
+closed on catalog, scope, domain, classification, or ordering uncertainty and
+never authorizes deletion. For recency limitations, classifications, candidate
+rules, and storage guarantees, see
+[`player_sync_raw_snapshot_lifecycle.md`](player_sync_raw_snapshot_lifecycle.md).
