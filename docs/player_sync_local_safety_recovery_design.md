@@ -82,6 +82,15 @@ Inventory contract only. It does not capture raw local keys, raw wallet state,
 completed-stage history, cloud snapshots, or operation metadata. Those remain
 future design work and must not be inferred as implemented by the table below.
 
+**Milestone 6.3 scope note:** `PlayerSyncRawSnapshotCapture` now captures the
+fixed account-scoped Progress or Inventory source-key inventory before any
+store load. It preserves raw presence, type, and value in a deterministic,
+checksummed in-memory envelope. The Inventory image can contain the raw wallet
+blob strictly for local recovery; it is not a cloud payload or entitlement
+proof. M6.3 does not persist this image, restore/apply it, migrate data, or
+coordinate synchronization. Its schema and SharedPreferences limits are
+documented in `player_sync_raw_snapshots.md`.
+
 | Field | Purpose |
 | --- | --- |
 | `recordVersion` | Recovery envelope format version, independent of Progress/Inventory contract versions. |
@@ -200,7 +209,7 @@ User action or explicit recovery approval is required for invalid data, incomple
 1. Approve account migration scope and completed-backup retention; decide whether SharedPreferences' persistence guarantees meet the required interruption model.
 2. Define a versioned local presence/provenance record and classify raw source keys before any store load can normalize or initialize them. Keep missing-with-unknown-history distinct from a new-player marker.
 3. Define `PlayerSyncRecoveryStore` with immutable backup records, per-domain phase journal, owner binding, integrity check, read-back verification, retention, and fault-injection tests.
-4. Add read-only raw snapshot capture and strict projection classification for Progress and Inventory; treat partial/unprojectable values conservatively.
+4. **Completed in M6.3:** add read-only raw snapshot capture for Progress and Inventory. Strict projection classification remains future work; treat partial/unprojectable values conservatively.
 5. Resolve how reconciled Inventory ownership is stored/used separately from GemWallet accounting and whether cloud-only cosmetics can be equipped without wallet purchase state.
 6. Add domain-specific local application methods that preserve excluded fields and verify raw-key/projected target equality after reload. Do not use store `load()` as a remote-apply API because it normalizes and writes defaults.
 7. Build the coordinator around current identity generation, cloud revision snapshots, pure reconciliation, verified backup, local apply verification, revision-checked cloud write, and authoritative cloud read-back.
