@@ -76,6 +76,12 @@ The canonical contract and raw source serve different purposes: keep the canonic
 
 Use separate records per operation and domain. Suggested version-1 envelope:
 
+**Milestone 6.2 scope note:** the implemented M6.2 envelope is narrower than
+this future recovery proposal. It stores the validated canonical Progress or
+Inventory contract only. It does not capture raw local keys, raw wallet state,
+completed-stage history, cloud snapshots, or operation metadata. Those remain
+future design work and must not be inferred as implemented by the table below.
+
 | Field | Purpose |
 | --- | --- |
 | `recordVersion` | Recovery envelope format version, independent of Progress/Inventory contract versions. |
@@ -91,7 +97,7 @@ Use separate records per operation and domain. Suggested version-1 envelope:
 | `targetContractVersion` / `targetSnapshot` | Exact reconciled DTO proposed for local application/cloud write, enabling deterministic resume checks. |
 | `integrityChecksum` | Checksum over canonical serialized record contents excluding this field; detects accidental record corruption. It is not a security/authentication mechanism. |
 
-Do not include player profile fields or unrelated game state. Keep these records local-only. Inventory backups may contain wallet state such as balance/purchase/reward data because that is the raw local ownership source; protect it as local recovery data and never upload it as part of sync.
+Do not include player profile fields or unrelated game state. Keep these records local-only. This design proposal previously allowed local Inventory recovery records to preserve the raw GemWallet source. M6.2 explicitly does not implement that: its Inventory snapshot contains the canonical cosmetic catalog ownership IDs and equipped slots, not the wallet blob or transaction/payment data.
 
 ### Commit and verification rules
 

@@ -911,6 +911,7 @@ class AppearanceStore {
   CoreSkinId get selectedCore => _selectedCore;
   TrailSkinId get selectedTrail => _selectedTrail;
   bool get isLoaded => _loaded;
+  String get playerId => _keys.playerId;
   Future<void> flush() => _tail;
 
   Future<void> load({Set<String> ownedItemIds = const {}}) =>
@@ -1039,6 +1040,7 @@ class SkinStore {
   Future<void> _tail = Future<void>.value();
   ShipSkinId get selectedSkin => _selected;
   bool get isLoaded => _loaded;
+  String get playerId => _keys.playerId;
   Future<void> flush() => _tail;
 
   Future<void> load({Set<String> ownedItemIds = const {'ship.defaultSkin'}}) =>

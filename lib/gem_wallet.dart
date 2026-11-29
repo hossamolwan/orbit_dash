@@ -34,6 +34,7 @@ class GemWallet {
 
   int get balance => _balance;
   bool get isLoaded => _loaded;
+  String get playerId => _keys.playerId;
   Set<String> get purchasedItemIds => Set.unmodifiable(_purchases.keys);
   bool owns(String itemId) => _purchases.containsKey(itemId);
   bool hasDailyReward(String dateKey, String challengeId) =>

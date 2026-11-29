@@ -51,6 +51,7 @@ class PlayerStatisticsStore {
   int get maxOrbit => _maxOrbit;
   Set<int> get completedStages => Set.unmodifiable(_completedStages);
   bool get isLoaded => _loaded;
+  String get playerId => _keys.playerId;
 
   Future<void> flush() => _tail;
 
