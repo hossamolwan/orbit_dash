@@ -99,6 +99,13 @@ records use separate store scopes. A failed read-back or verification leaves
 the create-only record in place; this milestone adds no restore, repair,
 migration, or synchronization behavior.
 
+**Milestone 6.5 scope note:** `PlayerSyncRawSnapshotCatalog` lists and reads
+records only through the supplied identity/domain-bound recovery store. It
+sorts record IDs, verifies each record independently, and returns payload-free
+status/metadata. Discovery errors are operation-level failures; read or
+verification failures are isolated to their record. Catalog inspection does
+not restore, apply, delete, repair, rewrite, migrate, or synchronize data.
+
 | Field | Purpose |
 | --- | --- |
 | `recordVersion` | Recovery envelope format version, independent of Progress/Inventory contract versions. |

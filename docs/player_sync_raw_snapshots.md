@@ -72,6 +72,33 @@ reject snapshots whose owner or scope kind differs from the current identity.
 Progress and Inventory continue to use independent store domains and record
 namespaces.
 
+## M6.5 catalog and inspection
+
+`PlayerSyncRawSnapshotCatalog` receives the current identity, expected domain,
+and an existing identity/domain-bound recovery store. It confirms that the
+identity matches the store scope and that the requested domain matches the
+store before listing IDs. It uses only `listRecordIds()` and `read()` from that
+store; it does not scan SharedPreferences keys. IDs are sorted lexically before
+inspection, making output ordering stable even when a store returns IDs in a
+different order.
+
+Each record is read and verified independently using the shared raw snapshot
+verifier. A checksum mismatch is classified `corrupted`. Malformed envelopes,
+identity/domain/record-ID mismatches, incorrect key inventories, and invalid
+presence/type metadata are `invalid`. A thrown read or a record disappearing
+after discovery is `unreadable`. Those per-record outcomes do not stop
+inspection of later IDs. A failure to list IDs is an operation-level
+`discoveryFailed`; it is not represented as an empty catalog. Invalid supplied
+identity or store/domain mismatch is likewise returned as an operation-level
+status before discovery starts.
+
+Inspection results contain only the record ID, expected domain, status, and
+failure category. Snapshot version and scope kind are included only after the
+whole record verifies. They never expose serialized payloads, raw wallet JSON,
+balances, purchases, or reward ledgers. The catalog is read-only: it does not
+restore, apply, delete, repair, rewrite, migrate, synchronize, or coordinate
+records. It does not add metadata to stored envelopes.
+
 ## Scope binding and safety limits
 
 An authenticated `PlayerIdentitySnapshot` binds capture to its UID. An

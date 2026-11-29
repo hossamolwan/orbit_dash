@@ -128,17 +128,227 @@ enum PlayerSyncRawSnapshotVerificationFailure {
 }
 
 class PlayerSyncRawSnapshotVerificationResult {
-  const PlayerSyncRawSnapshotVerificationResult._(this.isVerified, this.failure);
+  const PlayerSyncRawSnapshotVerificationResult._(
+    this.isVerified,
+    this.failure, {
+    this.snapshotVersion,
+    this.scopeKind,
+  });
 
   final bool isVerified;
   final PlayerSyncRawSnapshotVerificationFailure? failure;
+  final int? snapshotVersion;
+  final PlayerSyncRawSnapshotScopeKind? scopeKind;
 
-  factory PlayerSyncRawSnapshotVerificationResult.verified() =>
-      const PlayerSyncRawSnapshotVerificationResult._(true, null);
+  factory PlayerSyncRawSnapshotVerificationResult.verified({
+    int? snapshotVersion,
+    PlayerSyncRawSnapshotScopeKind? scopeKind,
+  }) =>
+      PlayerSyncRawSnapshotVerificationResult._(
+        true,
+        null,
+        snapshotVersion: snapshotVersion,
+        scopeKind: scopeKind,
+      );
   factory PlayerSyncRawSnapshotVerificationResult.failed(
     PlayerSyncRawSnapshotVerificationFailure failure,
   ) => PlayerSyncRawSnapshotVerificationResult._(false, failure);
 }
+
+enum PlayerSyncRawSnapshotCatalogStatus {
+  complete,
+  invalidIdentity,
+  storeScopeMismatch,
+  domainMismatch,
+  discoveryFailed,
+}
+
+enum PlayerSyncRawSnapshotInspectionStatus {
+  verified,
+  corrupted,
+  invalid,
+  unreadable,
+}
+
+enum PlayerSyncRawSnapshotInspectionFailure {
+  checksumMismatch,
+  malformedEnvelope,
+  identityMismatch,
+  domainMismatch,
+  recordIdMismatch,
+  keyInventoryMismatch,
+  invalidMetadata,
+  readFailed,
+  missingAfterDiscovery,
+}
+
+/// Safe, payload-free metadata for one Recovery Storage record.
+final class PlayerSyncRawSnapshotInspection {
+  const PlayerSyncRawSnapshotInspection({
+    required this.recordId,
+    required this.expectedDomain,
+    required this.status,
+    this.failure,
+    this.snapshotVersion,
+    this.scopeKind,
+  });
+
+  final RecoveryRecordId recordId;
+  final RecoveryDomain expectedDomain;
+  final PlayerSyncRawSnapshotInspectionStatus status;
+  final PlayerSyncRawSnapshotInspectionFailure? failure;
+
+  /// Populated only after the complete envelope passes verification.
+  final int? snapshotVersion;
+  final PlayerSyncRawSnapshotScopeKind? scopeKind;
+}
+
+/// Immutable catalog outcome. A completed catalog may contain invalid or
+/// unreadable records; discovery failures are represented at operation level.
+final class PlayerSyncRawSnapshotCatalogResult {
+  PlayerSyncRawSnapshotCatalogResult({
+    required this.domain,
+    required this.status,
+    required Iterable<PlayerSyncRawSnapshotInspection> records,
+  }) : records = List.unmodifiable(records);
+
+  final RecoveryDomain domain;
+  final PlayerSyncRawSnapshotCatalogStatus status;
+  final List<PlayerSyncRawSnapshotInspection> records;
+  bool get isComplete => status == PlayerSyncRawSnapshotCatalogStatus.complete;
+}
+
+/// Read-only discovery and independent inspection within one supplied
+/// identity/domain-bound recovery store.
+final class PlayerSyncRawSnapshotCatalog {
+  const PlayerSyncRawSnapshotCatalog({
+    required this.identity,
+    required this.domain,
+    required this.recoveryStore,
+  });
+
+  final PlayerIdentitySnapshot identity;
+  final RecoveryDomain domain;
+  final PlayerSyncRecoveryStore recoveryStore;
+
+  Future<PlayerSyncRawSnapshotCatalogResult> inspect() async {
+    final scope = _resolveScope(identity);
+    if (scope == null) {
+      return _catalogResult(PlayerSyncRawSnapshotCatalogStatus.invalidIdentity);
+    }
+    if (recoveryStore.playerUid != scope.$1) {
+      return _catalogResult(PlayerSyncRawSnapshotCatalogStatus.storeScopeMismatch);
+    }
+    if (recoveryStore.domain != domain) {
+      return _catalogResult(PlayerSyncRawSnapshotCatalogStatus.domainMismatch);
+    }
+
+    late final List<RecoveryRecordId> recordIds;
+    try {
+      recordIds = await recoveryStore.listRecordIds();
+    } catch (_) {
+      return _catalogResult(PlayerSyncRawSnapshotCatalogStatus.discoveryFailed);
+    }
+    final orderedIds = recordIds.toList()
+      ..sort((first, second) => first.value.compareTo(second.value));
+    final inspections = <PlayerSyncRawSnapshotInspection>[];
+    for (final recordId in orderedIds) {
+      inspections.add(await _inspectRecord(recordId));
+    }
+    return PlayerSyncRawSnapshotCatalogResult(
+      domain: domain,
+      status: PlayerSyncRawSnapshotCatalogStatus.complete,
+      records: inspections,
+    );
+  }
+
+  Future<PlayerSyncRawSnapshotInspection> _inspectRecord(
+    RecoveryRecordId recordId,
+  ) async {
+    late final String? serialized;
+    try {
+      serialized = await recoveryStore.read(recordId);
+    } catch (_) {
+      return PlayerSyncRawSnapshotInspection(
+        recordId: recordId,
+        expectedDomain: domain,
+        status: PlayerSyncRawSnapshotInspectionStatus.unreadable,
+        failure: PlayerSyncRawSnapshotInspectionFailure.readFailed,
+      );
+    }
+    if (serialized == null) {
+      return PlayerSyncRawSnapshotInspection(
+        recordId: recordId,
+        expectedDomain: domain,
+        status: PlayerSyncRawSnapshotInspectionStatus.unreadable,
+        failure: PlayerSyncRawSnapshotInspectionFailure.missingAfterDiscovery,
+      );
+    }
+
+    late final PlayerSyncRawSnapshotVerificationResult verification;
+    try {
+      verification = PlayerSyncRawSnapshotVerifier.verify(
+        serialized: serialized,
+        identity: identity,
+        domain: domain,
+        recordId: recordId,
+      );
+    } catch (_) {
+      return PlayerSyncRawSnapshotInspection(
+        recordId: recordId,
+        expectedDomain: domain,
+        status: PlayerSyncRawSnapshotInspectionStatus.invalid,
+        failure: PlayerSyncRawSnapshotInspectionFailure.malformedEnvelope,
+      );
+    }
+    if (verification.isVerified) {
+      return PlayerSyncRawSnapshotInspection(
+        recordId: recordId,
+        expectedDomain: domain,
+        status: PlayerSyncRawSnapshotInspectionStatus.verified,
+        snapshotVersion: verification.snapshotVersion,
+        scopeKind: verification.scopeKind,
+      );
+    }
+    final failure = _inspectionFailure(verification.failure!);
+    return PlayerSyncRawSnapshotInspection(
+      recordId: recordId,
+      expectedDomain: domain,
+      status: verification.failure ==
+              PlayerSyncRawSnapshotVerificationFailure.checksumMismatch
+          ? PlayerSyncRawSnapshotInspectionStatus.corrupted
+          : PlayerSyncRawSnapshotInspectionStatus.invalid,
+      failure: failure,
+    );
+  }
+
+  PlayerSyncRawSnapshotCatalogResult _catalogResult(
+    PlayerSyncRawSnapshotCatalogStatus status,
+  ) => PlayerSyncRawSnapshotCatalogResult(
+    domain: domain,
+    status: status,
+    records: const [],
+  );
+}
+
+PlayerSyncRawSnapshotInspectionFailure _inspectionFailure(
+  PlayerSyncRawSnapshotVerificationFailure failure,
+) => switch (failure) {
+  PlayerSyncRawSnapshotVerificationFailure.malformed =>
+    PlayerSyncRawSnapshotInspectionFailure.malformedEnvelope,
+  PlayerSyncRawSnapshotVerificationFailure.checksumMismatch =>
+    PlayerSyncRawSnapshotInspectionFailure.checksumMismatch,
+  PlayerSyncRawSnapshotVerificationFailure.identityMismatch =>
+    PlayerSyncRawSnapshotInspectionFailure.identityMismatch,
+  PlayerSyncRawSnapshotVerificationFailure.domainMismatch =>
+    PlayerSyncRawSnapshotInspectionFailure.domainMismatch,
+  PlayerSyncRawSnapshotVerificationFailure.recordIdMismatch =>
+    PlayerSyncRawSnapshotInspectionFailure.recordIdMismatch,
+  PlayerSyncRawSnapshotVerificationFailure.keyInventoryMismatch =>
+    PlayerSyncRawSnapshotInspectionFailure.keyInventoryMismatch,
+  PlayerSyncRawSnapshotVerificationFailure.invalidValue =>
+    PlayerSyncRawSnapshotInspectionFailure.invalidMetadata,
+};
 
 enum PlayerSyncRawSnapshotPersistenceStatus {
   persisted,
@@ -358,14 +568,22 @@ abstract final class PlayerSyncRawSnapshotVerifier {
       }
       final present = item['present'];
       final type = item['type'];
-      if (present is! bool || type is! String ||
+      final expectedEntryFields = <String>{'key', 'present', 'type'};
+      if (present == true) expectedEntryFields.add('value');
+      if (item.keys.toSet().length != expectedEntryFields.length ||
+          !item.keys.toSet().containsAll(expectedEntryFields) ||
+          present is! bool ||
+          type is! String ||
           !_validRawValue(type, present, item)) {
         return PlayerSyncRawSnapshotVerificationResult.failed(
           PlayerSyncRawSnapshotVerificationFailure.invalidValue,
         );
       }
     }
-    return PlayerSyncRawSnapshotVerificationResult.verified();
+    return PlayerSyncRawSnapshotVerificationResult.verified(
+      snapshotVersion: map['version'] as int,
+      scopeKind: scope.$2,
+    );
   }
 }
 

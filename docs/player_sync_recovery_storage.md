@@ -45,3 +45,12 @@ checksum and owner/domain/record/key bindings, and confirming the exact stored
 string matches the submitted snapshot. A write followed by read-back or
 verification failure leaves the record in place for diagnosis; there is no
 delete-and-retry or repair behavior in the persister.
+
+M6.5 adds `PlayerSyncRawSnapshotCatalog` as a read-only consumer of
+`listRecordIds()` and `read()`. It verifies each record independently and
+returns safe metadata only. Checksum failures are `corrupted`; malformed data
+or binding/key/type failures are `invalid`; read failures or records missing
+after discovery are `unreadable`. Listing failure is reported at catalog level,
+and an individual record failure does not stop the remaining inspections. The
+catalog never scans outside its already-bound store scope and never modifies
+or deletes records.
