@@ -140,6 +140,148 @@ class PlayerSyncRawSnapshotVerificationResult {
   ) => PlayerSyncRawSnapshotVerificationResult._(false, failure);
 }
 
+enum PlayerSyncRawSnapshotPersistenceStatus {
+  persisted,
+  invalidIdentity,
+  identityMismatch,
+  storeScopeMismatch,
+  domainMismatch,
+  snapshotValidationFailed,
+  alreadyExists,
+  storageWriteFailed,
+  readBackFailed,
+  verificationFailed,
+  payloadMismatch,
+  serializationFailed,
+}
+
+class PlayerSyncRawSnapshotPersistenceResult {
+  const PlayerSyncRawSnapshotPersistenceResult._({
+    required this.status,
+    this.verificationFailure,
+  });
+
+  final PlayerSyncRawSnapshotPersistenceStatus status;
+  final PlayerSyncRawSnapshotVerificationFailure? verificationFailure;
+  bool get isPersisted =>
+      status == PlayerSyncRawSnapshotPersistenceStatus.persisted;
+
+  factory PlayerSyncRawSnapshotPersistenceResult.of(
+    PlayerSyncRawSnapshotPersistenceStatus status, {
+    PlayerSyncRawSnapshotVerificationFailure? verificationFailure,
+  }) => PlayerSyncRawSnapshotPersistenceResult._(
+    status: status,
+    verificationFailure: verificationFailure,
+  );
+}
+
+/// Saves one immutable raw snapshot through the existing recovery store and
+/// reports success only after a bound, checksummed read-back matches exactly.
+final class PlayerSyncRawSnapshotPersister {
+  const PlayerSyncRawSnapshotPersister({
+    required this.identity,
+    required this.recoveryStore,
+  });
+
+  final PlayerIdentitySnapshot identity;
+  final PlayerSyncRecoveryStore recoveryStore;
+
+  Future<PlayerSyncRawSnapshotPersistenceResult> persist(
+    PlayerSyncRawSnapshot snapshot,
+  ) async {
+    final scope = _resolveScope(identity);
+    if (scope == null) {
+      return PlayerSyncRawSnapshotPersistenceResult.of(
+        PlayerSyncRawSnapshotPersistenceStatus.invalidIdentity,
+      );
+    }
+    if (snapshot.scopeId != scope.$1 || snapshot.scopeKind != scope.$2) {
+      return PlayerSyncRawSnapshotPersistenceResult.of(
+        PlayerSyncRawSnapshotPersistenceStatus.identityMismatch,
+      );
+    }
+    if (recoveryStore.playerUid != scope.$1) {
+      return PlayerSyncRawSnapshotPersistenceResult.of(
+        PlayerSyncRawSnapshotPersistenceStatus.storeScopeMismatch,
+      );
+    }
+    if (recoveryStore.domain != snapshot.domain) {
+      return PlayerSyncRawSnapshotPersistenceResult.of(
+        PlayerSyncRawSnapshotPersistenceStatus.domainMismatch,
+      );
+    }
+
+    late final String serialized;
+    try {
+      serialized = snapshot.serialize();
+    } on Object {
+      return PlayerSyncRawSnapshotPersistenceResult.of(
+        PlayerSyncRawSnapshotPersistenceStatus.serializationFailed,
+      );
+    }
+    final inputVerification = PlayerSyncRawSnapshotVerifier.verify(
+      serialized: serialized,
+      identity: identity,
+      domain: snapshot.domain,
+      recordId: snapshot.recordId,
+    );
+    if (!inputVerification.isVerified) {
+      return PlayerSyncRawSnapshotPersistenceResult.of(
+        PlayerSyncRawSnapshotPersistenceStatus.snapshotValidationFailed,
+        verificationFailure: inputVerification.failure,
+      );
+    }
+
+    try {
+      await recoveryStore.save(snapshot.recordId, serialized);
+    } on RecoveryStorageException catch (error) {
+      return PlayerSyncRawSnapshotPersistenceResult.of(
+        error.code == RecoveryStorageErrorCode.alreadyExists
+            ? PlayerSyncRawSnapshotPersistenceStatus.alreadyExists
+            : PlayerSyncRawSnapshotPersistenceStatus.storageWriteFailed,
+      );
+    } catch (_) {
+      return PlayerSyncRawSnapshotPersistenceResult.of(
+        PlayerSyncRawSnapshotPersistenceStatus.storageWriteFailed,
+      );
+    }
+
+    late final String? stored;
+    try {
+      stored = await recoveryStore.read(snapshot.recordId);
+    } catch (_) {
+      return PlayerSyncRawSnapshotPersistenceResult.of(
+        PlayerSyncRawSnapshotPersistenceStatus.readBackFailed,
+      );
+    }
+    if (stored == null) {
+      return PlayerSyncRawSnapshotPersistenceResult.of(
+        PlayerSyncRawSnapshotPersistenceStatus.readBackFailed,
+      );
+    }
+    final readBackVerification = PlayerSyncRawSnapshotVerifier.verify(
+      serialized: stored,
+      identity: identity,
+      domain: snapshot.domain,
+      recordId: snapshot.recordId,
+    );
+    if (!readBackVerification.isVerified) {
+      return PlayerSyncRawSnapshotPersistenceResult.of(
+        PlayerSyncRawSnapshotPersistenceStatus.verificationFailed,
+        verificationFailure: readBackVerification.failure,
+      );
+    }
+    if (stored != serialized) {
+      return PlayerSyncRawSnapshotPersistenceResult.of(
+        PlayerSyncRawSnapshotPersistenceStatus.payloadMismatch,
+      );
+    }
+    return PlayerSyncRawSnapshotPersistenceResult.of(
+      PlayerSyncRawSnapshotPersistenceStatus.persisted,
+    );
+  }
+}
+
 abstract final class PlayerSyncRawSnapshotVerifier {
   static PlayerSyncRawSnapshotVerificationResult verify({
     required String serialized,

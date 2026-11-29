@@ -104,7 +104,7 @@ class _RecoverySaveLock {
   int users = 0;
 }
 
-/// Opaque record operations scoped permanently to one authenticated UID/domain.
+/// Opaque record operations scoped permanently to one player/domain.
 ///
 /// Implementations must not parse or transform [opaqueRecord].
 abstract interface class PlayerSyncRecoveryStore {
@@ -119,8 +119,10 @@ abstract interface class PlayerSyncRecoveryStore {
   Future<bool> delete(RecoveryRecordId id);
 }
 
-/// SharedPreferences-backed recovery store for one trusted identity snapshot
-/// and one domain. Construct it from the current authenticated session snapshot.
+/// SharedPreferences-backed recovery store for one authenticated UID or the
+/// reserved unauthenticated local scope, and exactly one domain. Construct
+/// authenticated stores from the current session snapshot; use [local] only
+/// for unauthenticated local records.
 ///
 /// The instance exposes no operation that can change its UID/domain scope.
 final class SharedPreferencesPlayerSyncRecoveryStore
@@ -129,12 +131,19 @@ final class SharedPreferencesPlayerSyncRecoveryStore
     required PlayerIdentitySnapshot identity,
     required this.domain,
     Future<SharedPreferences> Function()? loadPreferences,
-  }) : playerUid = identity.requireRecoverableIdentity().id,
+  }) : playerUid = _requireAuthenticatedUid(identity),
        _loadPreferences = loadPreferences ?? SharedPreferences.getInstance {
     if (playerUid.trim().isEmpty) {
       throw ArgumentError.value(playerUid, 'playerUid', 'Must not be empty.');
     }
   }
+
+  /// Store for unauthenticated local recovery records, isolated from every UID.
+  SharedPreferencesPlayerSyncRecoveryStore.local({
+    required this.domain,
+    Future<SharedPreferences> Function()? loadPreferences,
+  }) : playerUid = AccountScopedPreferences.localPlayerId,
+       _loadPreferences = loadPreferences ?? SharedPreferences.getInstance;
 
   @override
   final String playerUid;
@@ -252,4 +261,16 @@ final class SharedPreferencesPlayerSyncRecoveryStore
       );
     }
   }
+}
+
+String _requireAuthenticatedUid(PlayerIdentitySnapshot identity) {
+  final uid = identity.requireRecoverableIdentity().id;
+  if (uid == AccountScopedPreferences.localPlayerId) {
+    throw ArgumentError.value(
+      uid,
+      'identity.id',
+      'The reserved local scope is available only through the local store.',
+    );
+  }
+  return uid;
 }

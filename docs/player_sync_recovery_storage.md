@@ -2,11 +2,14 @@
 
 `PlayerSyncRecoveryStore` is a local-only storage contract for opaque recovery
 records. `SharedPreferencesPlayerSyncRecoveryStore` stores each record as one
-string using the project's account-scoped SharedPreferences namespace. Construct
-the store from the current authenticated `PlayerIdentitySnapshot` and exactly
-one `RecoveryDomain` (`progress` or `inventory`). The bound UID and domain are
-fixed for that store instance; record operations accept only a validated stable
-record ID, so callers cannot provide raw storage keys or switch scope per call.
+string using the project's account-scoped SharedPreferences namespace. The
+authenticated constructor binds to the current authenticated
+`PlayerIdentitySnapshot`; the named `local` constructor binds only to the
+reserved unauthenticated `local` scope. Both require exactly one
+`RecoveryDomain` (`progress` or `inventory`). The bound UID/scope and domain
+are fixed for that store instance; record operations accept only a validated
+stable record ID, so callers cannot provide raw storage keys or switch scope
+per call. The authenticated constructor rejects the reserved `local` ID.
 
 Saving is create-only: an existing ID is never overwritten. Reads return `null`
 for a missing record; deletion returns `false` when the record is absent. IDs
@@ -30,7 +33,15 @@ durability beyond the platform plugin's guarantees. A stronger backend or
 external coordination would be required if writers can operate in multiple
 isolates/processes.
 
-This milestone does **not** provide verified backups, backup integrity
-validation, restore operations, recovery orchestration, sync orchestration,
-migration of local-player data, or cloud recovery. It does not create backups or
-interpret recovery records as purchase ownership or monetary entitlement.
+The M6.1 storage foundation itself does **not** provide restore operations,
+recovery orchestration, sync orchestration, migration of local-player data, or
+cloud recovery. Recovery records are not purchase ownership or monetary
+entitlement evidence.
+
+M6.4 adds `PlayerSyncRawSnapshotPersister`, which uses this existing contract
+for a captured Progress or Inventory raw envelope. It reports success only
+after saving create-only, reading the same ID back, validating envelope
+checksum and owner/domain/record/key bindings, and confirming the exact stored
+string matches the submitted snapshot. A write followed by read-back or
+verification failure leaves the record in place for diagnosis; there is no
+delete-and-retry or repair behavior in the persister.

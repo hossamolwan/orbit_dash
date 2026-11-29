@@ -91,6 +91,14 @@ proof. M6.3 does not persist this image, restore/apply it, migrate data, or
 coordinate synchronization. Its schema and SharedPreferences limits are
 documented in `player_sync_raw_snapshots.md`.
 
+**Milestone 6.4 scope note:** `PlayerSyncRawSnapshotPersister` writes that
+envelope through the existing create-only recovery store, then verifies the
+read-back checksum, scope/UID, domain, record ID, fixed key inventory, and exact
+serialized payload before reporting success. Authenticated and reserved `local`
+records use separate store scopes. A failed read-back or verification leaves
+the create-only record in place; this milestone adds no restore, repair,
+migration, or synchronization behavior.
+
 | Field | Purpose |
 | --- | --- |
 | `recordVersion` | Recovery envelope format version, independent of Progress/Inventory contract versions. |

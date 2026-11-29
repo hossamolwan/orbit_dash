@@ -2,9 +2,10 @@
 
 `PlayerSyncRawSnapshotCapture` reads the account-scoped SharedPreferences
 source keys directly. It does not call `load()` on Progress, wallet, ship, or
-appearance stores. The result is an immutable in-memory snapshot that can be
-serialized deterministically; M6.3 does not save it to recovery storage, restore
-it, or apply it to gameplay state.
+appearance stores. The result is an immutable snapshot that can be serialized
+deterministically. `PlayerSyncRawSnapshotPersister` stores that envelope through
+the existing `PlayerSyncRecoveryStore` and verifies it by reading the record
+back. Persistence does not restore or apply the snapshot to gameplay state.
 
 ## Captured keys
 
@@ -46,6 +47,31 @@ does not authenticate the owner or resist deliberate edits. The verifier also
 checks the identity, domain, record ID, exact key inventory, presence/type
 shape, and checksum. CRC-32 is not an identity or authorization mechanism.
 
+## M6.4 persistence and verification
+
+The persister validates the snapshot against the supplied identity, recovery
+store UID/scope, store domain, record ID, and fixed source-key inventory before
+writing. It saves the serialized envelope with the existing create-only
+recovery API. An existing ID returns `alreadyExists`; it is never replaced.
+After a successful save, the persister reads the same record through the store,
+checks JSON shape, checksum, UID/local scope, domain, record ID, key inventory,
+and per-key value metadata, then compares the stored string byte-for-byte with
+the original serialized envelope. Only that complete path returns `persisted`.
+
+Failures are typed as invalid identity, identity/store-scope mismatch, domain
+mismatch, snapshot validation/serialization failure, existing record, storage
+write failure, read-back failure, verification failure, or raw payload
+mismatch. A record that was written but could not be verified remains stored;
+the persister does not delete, replace, or repair it.
+
+Authenticated identities use the existing authenticated recovery-store
+constructor. Unauthenticated snapshots use the explicit local recovery-store
+constructor, whose UID scope is permanently the reserved `local` value. The
+authenticated constructor rejects that reserved ID, and pre-persistence checks
+reject snapshots whose owner or scope kind differs from the current identity.
+Progress and Inventory continue to use independent store domains and record
+namespaces.
+
 ## Scope binding and safety limits
 
 An authenticated `PlayerIdentitySnapshot` binds capture to its UID. An
@@ -59,7 +85,9 @@ Capture performs preference reads only. It does not write preferences, mutate
 store memory, initialize defaults, validate or repair gameplay data, migrate
 schemas, quarantine values, or contact cloud services. SharedPreferences does
 not provide a transactional multi-key read, so concurrent gameplay writes can
-produce a snapshot spanning more than one instant. Returning/serializing the
-snapshot does not establish durable persistence; a later recovery-storage write
-and read-back protocol would be a separate step. CRC-32 detects accidental
-corruption, not tampering.
+produce a snapshot spanning more than one instant. Recovery-store read-back
+confirms the value exposed by that store; it does not establish database-grade
+atomicity or power-loss durability. Recovery storage's create-only lock is
+isolate-local and does not coordinate writers in other isolates/processes.
+CRC-32 detects accidental corruption, not tampering. Restoration, migration,
+automatic sync, and coordination remain unsupported.
