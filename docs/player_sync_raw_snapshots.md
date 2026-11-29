@@ -118,3 +118,33 @@ atomicity or power-loss durability. Recovery storage's create-only lock is
 isolate-local and does not coordinate writers in other isolates/processes.
 CRC-32 detects accidental corruption, not tampering. Restoration, migration,
 automatic sync, and coordination remain unsupported.
+
+## M6.6 deliberate deletion
+
+`PlayerSyncRawSnapshotDeleter` is bound to one identity snapshot, one recovery
+domain, and a matching existing recovery store. `prepareDeletion(recordId)`
+accepts only the validated record ID type, reads that record, and produces an
+opaque confirmation only when the complete raw envelope verifies for the
+identity, domain, record ID, checksum, fixed key inventory, and value metadata.
+Catalog status by itself cannot authorize deletion. The confirmation object
+keeps the exact serialized envelope private and its string representation
+does not include payload data.
+
+The caller must pass that confirmation to `confirmAndDelete(..., confirmed:
+true)`. The service rechecks identity/store/domain binding, reads the same
+record ID again, rejects changed content as `staleConfirmation`, and verifies
+the record before invoking the store's scoped single-record `delete`. False
+delete results, delete exceptions, read failures, and post-delete read-back
+failures have distinct typed statuses. A successful result is returned only
+when the same ID reads as absent after deletion. Corrupted, malformed,
+unreadable, missing, mismatched, or stale records are not deleted. Results and
+errors do not include snapshot or wallet payloads.
+
+The re-read and deletion are separate SharedPreferences operations; the
+existing store contract has no conditional-delete primitive. The service
+therefore detects changes that occurred before its confirmation re-read but
+cannot provide transactional protection against an external writer changing a
+key in the interval between that read and deletion. The operation addresses
+only the one supplied record ID within the already-bound UID/local and domain
+scope. It does not add UI, bulk deletion, retention cleanup, restore/apply,
+migration, or synchronization behavior.

@@ -54,3 +54,19 @@ after discovery are `unreadable`. Listing failure is reported at catalog level,
 and an individual record failure does not stop the remaining inspections. The
 catalog never scans outside its already-bound store scope and never modifies
 or deletes records.
+
+M6.6 adds `PlayerSyncRawSnapshotDeleter`, a deliberate two-step operation.
+Preparation requires a fresh fully verified raw snapshot and returns an opaque
+confirmation bound to the UID/local scope, domain, exact record ID, and exact
+serialized bytes. Confirmation requires an explicit `confirmed: true`, repeats
+the scoped read and verification, rejects changed data, invokes deletion for
+that one ID only, and reads it back. It reports success only when read-back
+proves absence. Missing records, invalid snapshots, mismatches, deletion
+errors, remaining records, and read-back errors are represented by typed
+statuses. Payload bytes are not placed in results or errors.
+
+The underlying SharedPreferences delete is not conditional on the bytes read
+before deletion. The service cannot guarantee transactionality if an
+independent writer changes the same key between confirmation re-read and
+delete. M6.6 adds no UI, cleanup/retention policy, bulk deletion, restoration,
+or synchronization behavior.

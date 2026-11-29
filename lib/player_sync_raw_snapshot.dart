@@ -331,6 +331,201 @@ final class PlayerSyncRawSnapshotCatalog {
   );
 }
 
+enum PlayerSyncRawSnapshotDeletionStatus {
+  prepared,
+  deletedAndVerified,
+  invalidIdentity,
+  storeScopeMismatch,
+  domainMismatch,
+  notFound,
+  readFailed,
+  recordNotVerified,
+  staleConfirmation,
+  notConfirmed,
+  deleteFailed,
+  readBackFailed,
+  recordStillExists,
+}
+
+/// Opaque, single-record confirmation produced only after a verified read.
+/// The serialized payload is private and is never included in result text.
+final class PlayerSyncRawSnapshotDeletionConfirmation {
+  const PlayerSyncRawSnapshotDeletionConfirmation._(
+    this._recordId,
+    this._serialized,
+    this._scopeId,
+    this._scopeKind,
+    this._domain,
+  );
+
+  final RecoveryRecordId _recordId;
+  final String _serialized;
+  final String _scopeId;
+  final PlayerSyncRawSnapshotScopeKind _scopeKind;
+  final RecoveryDomain _domain;
+}
+
+final class PlayerSyncRawSnapshotDeletionResult {
+  const PlayerSyncRawSnapshotDeletionResult._({
+    required this.status,
+    this.confirmation,
+    this.verificationFailure,
+  });
+
+  final PlayerSyncRawSnapshotDeletionStatus status;
+  final PlayerSyncRawSnapshotDeletionConfirmation? confirmation;
+  final PlayerSyncRawSnapshotVerificationFailure? verificationFailure;
+  bool get isDeletedAndVerified =>
+      status == PlayerSyncRawSnapshotDeletionStatus.deletedAndVerified;
+
+  factory PlayerSyncRawSnapshotDeletionResult._of(
+    PlayerSyncRawSnapshotDeletionStatus status, {
+    PlayerSyncRawSnapshotDeletionConfirmation? confirmation,
+    PlayerSyncRawSnapshotVerificationFailure? verificationFailure,
+  }) => PlayerSyncRawSnapshotDeletionResult._(
+    status: status,
+    confirmation: confirmation,
+    verificationFailure: verificationFailure,
+  );
+}
+
+/// Deliberate two-step deletion for one verified raw snapshot.
+/// Preparation is advisory only; confirmation rereads and verifies the exact
+/// same serialized record immediately before calling the scoped store delete.
+final class PlayerSyncRawSnapshotDeleter {
+  const PlayerSyncRawSnapshotDeleter({
+    required this.identity,
+    required this.domain,
+    required this.recoveryStore,
+  });
+
+  final PlayerIdentitySnapshot identity;
+  final RecoveryDomain domain;
+  final PlayerSyncRecoveryStore recoveryStore;
+
+  Future<PlayerSyncRawSnapshotDeletionResult> prepareDeletion(
+    RecoveryRecordId recordId,
+  ) async {
+    final status = _scopeStatus();
+    if (status != null) return _result(status);
+    late final String? serialized;
+    try {
+      serialized = await recoveryStore.read(recordId);
+    } catch (_) {
+      return _result(PlayerSyncRawSnapshotDeletionStatus.readFailed);
+    }
+    if (serialized == null) {
+      return _result(PlayerSyncRawSnapshotDeletionStatus.notFound);
+    }
+    final verification = _verify(serialized, recordId);
+    if (!verification.isVerified) {
+      return _result(
+        PlayerSyncRawSnapshotDeletionStatus.recordNotVerified,
+        verificationFailure: verification.failure,
+      );
+    }
+    final scope = _resolveScope(identity)!;
+    return _result(
+      PlayerSyncRawSnapshotDeletionStatus.prepared,
+      confirmation: PlayerSyncRawSnapshotDeletionConfirmation._(
+        recordId,
+        serialized,
+        scope.$1,
+        scope.$2,
+        domain,
+      ),
+    );
+  }
+
+  Future<PlayerSyncRawSnapshotDeletionResult> confirmAndDelete(
+    PlayerSyncRawSnapshotDeletionConfirmation confirmation, {
+    required bool confirmed,
+  }) async {
+    final status = _scopeStatus();
+    if (status != null) return _result(status);
+    if (!confirmed) {
+      return _result(PlayerSyncRawSnapshotDeletionStatus.notConfirmed);
+    }
+    final scope = _resolveScope(identity)!;
+    if (confirmation._scopeId != scope.$1 ||
+        confirmation._scopeKind != scope.$2 ||
+        confirmation._domain != domain) {
+      return _result(PlayerSyncRawSnapshotDeletionStatus.staleConfirmation);
+    }
+
+    late final String? current;
+    try {
+      current = await recoveryStore.read(confirmation._recordId);
+    } catch (_) {
+      return _result(PlayerSyncRawSnapshotDeletionStatus.readFailed);
+    }
+    if (current == null) {
+      return _result(PlayerSyncRawSnapshotDeletionStatus.notFound);
+    }
+    if (current != confirmation._serialized) {
+      return _result(PlayerSyncRawSnapshotDeletionStatus.staleConfirmation);
+    }
+    final verification = _verify(current, confirmation._recordId);
+    if (!verification.isVerified) {
+      return _result(
+        PlayerSyncRawSnapshotDeletionStatus.recordNotVerified,
+        verificationFailure: verification.failure,
+      );
+    }
+    try {
+      if (!await recoveryStore.delete(confirmation._recordId)) {
+        return _result(PlayerSyncRawSnapshotDeletionStatus.notFound);
+      }
+    } catch (_) {
+      return _result(PlayerSyncRawSnapshotDeletionStatus.deleteFailed);
+    }
+    late final String? afterDelete;
+    try {
+      afterDelete = await recoveryStore.read(confirmation._recordId);
+    } catch (_) {
+      return _result(PlayerSyncRawSnapshotDeletionStatus.readBackFailed);
+    }
+    if (afterDelete != null) {
+      return _result(PlayerSyncRawSnapshotDeletionStatus.recordStillExists);
+    }
+    return _result(PlayerSyncRawSnapshotDeletionStatus.deletedAndVerified);
+  }
+
+  PlayerSyncRawSnapshotVerificationResult _verify(
+    String serialized,
+    RecoveryRecordId recordId,
+  ) => PlayerSyncRawSnapshotVerifier.verify(
+    serialized: serialized,
+    identity: identity,
+    domain: domain,
+    recordId: recordId,
+  );
+
+  PlayerSyncRawSnapshotDeletionStatus? _scopeStatus() {
+    final scope = _resolveScope(identity);
+    if (scope == null) {
+      return PlayerSyncRawSnapshotDeletionStatus.invalidIdentity;
+    }
+    if (recoveryStore.playerUid != scope.$1) {
+      return PlayerSyncRawSnapshotDeletionStatus.storeScopeMismatch;
+    }
+    if (recoveryStore.domain != domain) {
+      return PlayerSyncRawSnapshotDeletionStatus.domainMismatch;
+    }
+    return null;
+  }
+
+  PlayerSyncRawSnapshotDeletionResult _result(
+    PlayerSyncRawSnapshotDeletionStatus status, {
+    PlayerSyncRawSnapshotDeletionConfirmation? confirmation,
+    PlayerSyncRawSnapshotVerificationFailure? verificationFailure,
+  }) => PlayerSyncRawSnapshotDeletionResult._of(
+    status,
+    confirmation: confirmation,
+    verificationFailure: verificationFailure,
+  );
+}
+
 PlayerSyncRawSnapshotInspectionFailure _inspectionFailure(
   PlayerSyncRawSnapshotVerificationFailure failure,
 ) => switch (failure) {
