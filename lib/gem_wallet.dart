@@ -21,6 +21,7 @@ class GemWallet {
   static const maxRecentPickupIds = 256;
   static const maxDailyRewardDates = 30;
   static const maxDailyRewardIdsPerDate = 128;
+  static const maxVerifiedPurchaseTransactions = 10000;
 
   final Future<SharedPreferences> Function() _loadPreferences;
   final Future<bool> Function(SharedPreferences, String, String)? writeString;
@@ -29,6 +30,7 @@ class GemWallet {
   final Set<String> _recentPickupIds = {};
   final Map<String, Set<String>> _dailyRewardLedger = {};
   final Map<String, int> _purchases = {};
+  final Set<String> _verifiedPurchaseTransactions = {};
   bool _loaded = false;
   Future<void> _tail = Future<void>.value();
 
@@ -39,6 +41,8 @@ class GemWallet {
   bool owns(String itemId) => _purchases.containsKey(itemId);
   bool hasDailyReward(String dateKey, String challengeId) =>
       _dailyRewardLedger[dateKey]?.contains(challengeId) ?? false;
+  bool hasVerifiedPurchaseTransaction(String transactionId) =>
+      _verifiedPurchaseTransactions.contains(transactionId);
   Future<void> flush() => _tail;
 
   /// Starts a new short-lived pickup deduplication window.
@@ -53,7 +57,8 @@ class GemWallet {
       _balance = 0;
       _dailyRewardLedger.clear();
       _purchases.clear();
-      await _write(prefs, 0, {}, {});
+      _verifiedPurchaseTransactions.clear();
+      await _write(prefs, 0, {}, {}, {});
     } else {
       _balance = state.balance;
       _dailyRewardLedger
@@ -62,8 +67,17 @@ class GemWallet {
       _purchases
         ..clear()
         ..addAll(state.purchases);
-      if (state.version != 3) {
-        await _write(prefs, _balance, _dailyRewardLedger, _purchases);
+      _verifiedPurchaseTransactions
+        ..clear()
+        ..addAll(state.verifiedPurchaseTransactions);
+      if (state.version != 4) {
+        await _write(
+          prefs,
+          _balance,
+          _dailyRewardLedger,
+          _purchases,
+          _verifiedPurchaseTransactions,
+        );
       }
     }
     _loaded = true;
@@ -80,7 +94,13 @@ class GemWallet {
         if (_recentPickupIds.contains(pickupId)) return false;
         final nextBalance = _balance + amount;
         if (nextBalance > maxBalance) return false;
-        await _write(prefs, nextBalance, _dailyRewardLedger, _purchases);
+        await _write(
+          prefs,
+          nextBalance,
+          _dailyRewardLedger,
+          _purchases,
+          _verifiedPurchaseTransactions,
+        );
         _balance = nextBalance;
         _recentPickupIds.add(pickupId);
         if (_recentPickupIds.length > maxRecentPickupIds) {
@@ -115,7 +135,13 @@ class GemWallet {
     while (nextLedger.length > maxDailyRewardDates) {
       nextLedger.remove(nextLedger.keys.first);
     }
-    await _write(prefs, nextBalance, nextLedger, _purchases);
+    await _write(
+      prefs,
+      nextBalance,
+      nextLedger,
+      _purchases,
+      _verifiedPurchaseTransactions,
+    );
     _balance = nextBalance;
     _dailyRewardLedger
       ..clear()
@@ -134,7 +160,13 @@ class GemWallet {
         if (_purchases.containsKey(itemId) || _balance < price) return false;
         final nextBalance = _balance - price;
         final nextPurchases = {..._purchases, itemId: price};
-        await _write(prefs, nextBalance, _dailyRewardLedger, nextPurchases);
+        await _write(
+          prefs,
+          nextBalance,
+          _dailyRewardLedger,
+          nextPurchases,
+          _verifiedPurchaseTransactions,
+        );
         _balance = nextBalance;
         _purchases
           ..clear()
@@ -142,13 +174,49 @@ class GemWallet {
         return true;
       });
 
+  /// Credits a server-verified store transaction once per wallet scope.
+  /// The transaction ID is the backend's opaque SHA-256 token identifier.
+  Future<bool> creditVerifiedPurchaseOnce({
+    required String transactionId,
+    required int amount,
+  }) => _serialize(() async {
+    if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(transactionId) ||
+        amount <= 0 ||
+        amount > maxBalance) {
+      return false;
+    }
+    final prefs = await _loadPreferences();
+    await _ensureLoaded(prefs);
+    if (_verifiedPurchaseTransactions.contains(transactionId) ||
+        _verifiedPurchaseTransactions.length >=
+            maxVerifiedPurchaseTransactions) {
+      return false;
+    }
+    final nextBalance = _balance + amount;
+    if (nextBalance > maxBalance) return false;
+    final nextTransactions = {..._verifiedPurchaseTransactions, transactionId};
+    await _write(
+      prefs,
+      nextBalance,
+      _dailyRewardLedger,
+      _purchases,
+      nextTransactions,
+    );
+    _balance = nextBalance;
+    _verifiedPurchaseTransactions
+      ..clear()
+      ..addAll(nextTransactions);
+    return true;
+  });
+
   Future<void> _ensureLoaded(SharedPreferences prefs) async {
     final state = _decode(_readRaw(prefs));
     if (state == null) {
-      await _write(prefs, 0, {}, {});
+      await _write(prefs, 0, {}, {}, {});
       _balance = 0;
       _dailyRewardLedger.clear();
       _purchases.clear();
+      _verifiedPurchaseTransactions.clear();
     } else {
       _balance = state.balance;
       _dailyRewardLedger
@@ -157,6 +225,9 @@ class GemWallet {
       _purchases
         ..clear()
         ..addAll(state.purchases);
+      _verifiedPurchaseTransactions
+        ..clear()
+        ..addAll(state.verifiedPurchaseTransactions);
     }
     _loaded = true;
   }
@@ -176,7 +247,8 @@ class GemWallet {
       if (data is! Map<String, dynamic> ||
           (data['version'] != 1 &&
               data['version'] != 2 &&
-              data['version'] != 3) ||
+              data['version'] != 3 &&
+              data['version'] != 4) ||
           data['balance'] is! int ||
           data['purchases'] is! Map<String, dynamic>) {
         return null;
@@ -185,6 +257,7 @@ class GemWallet {
       final version = data['version'] as int;
       final purchaseValues = data['purchases'] as Map<String, dynamic>;
       final rewardLedger = <String, Set<String>>{};
+      final verifiedTransactions = <String>{};
       if (version == 1) {
         final oldGrants = data['grants'];
         if (oldGrants is! List || oldGrants.any((value) => value is! String)) {
@@ -254,6 +327,19 @@ class GemWallet {
           }
         }
       }
+      if (version == 4) {
+        final rawTransactions = data['verifiedPurchaseTransactions'];
+        if (rawTransactions is! List ||
+            rawTransactions.length > maxVerifiedPurchaseTransactions ||
+            rawTransactions.any(
+              (id) => id is! String || !RegExp(r'^[a-f0-9]{64}$').hasMatch(id),
+            ) ||
+            rawTransactions.cast<String>().toSet().length !=
+                rawTransactions.length) {
+          return null;
+        }
+        verifiedTransactions.addAll(rawTransactions.cast<String>());
+      }
       if (balance < 0 ||
           balance > maxBalance ||
           purchaseValues.entries.any(
@@ -266,6 +352,7 @@ class GemWallet {
         balance,
         rewardLedger,
         purchaseValues.map((k, v) => MapEntry(k, v as int)),
+        verifiedTransactions,
       );
     } on FormatException {
       return null;
@@ -279,10 +366,11 @@ class GemWallet {
     int balance,
     Map<String, Set<String>> dailyRewardLedger,
     Map<String, int> purchases,
+    Set<String> verifiedPurchaseTransactions,
   ) async {
     final key = _keys.key(stateKey);
     final value = jsonEncode({
-      'version': 3,
+      'version': 4,
       'balance': balance,
       'dailyRewardLedger': dailyRewardLedger.entries
           .map(
@@ -290,6 +378,8 @@ class GemWallet {
           )
           .toList(),
       'purchases': purchases,
+      'verifiedPurchaseTransactions': verifiedPurchaseTransactions.toList()
+        ..sort(),
     });
     final ok =
         await (writeString?.call(prefs, key, value) ??
@@ -323,9 +413,11 @@ class _WalletState {
     this.balance,
     this.dailyRewardLedger,
     this.purchases,
+    this.verifiedPurchaseTransactions,
   );
   final int version;
   final int balance;
   final Map<String, Set<String>> dailyRewardLedger;
   final Map<String, int> purchases;
+  final Set<String> verifiedPurchaseTransactions;
 }

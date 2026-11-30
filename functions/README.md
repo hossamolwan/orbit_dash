@@ -1,8 +1,24 @@
 # Purchase verification backend foundation
 
-`verifyAndFulfillGemPurchase` is a Firebase Functions v2 callable. It is not
-connected to the Flutter client, and `UnavailableGemPurchaseService` remains
-the active implementation.
+`verifyAndFulfillGemPurchase` is a Firebase Functions v2 callable used by the
+Android Google Play purchase flow in Flutter. The client starts a consumable
+purchase with the Firebase UID's SHA-256 digest as Play's obfuscated account
+ID, listens for purchase updates and redeliveries, and sends only the product
+ID and Google Play purchase token to this callable. It grants no gems from a
+store success callback alone.
+
+The callable verifies the token against Google Play and checks the product,
+account binding, purchase state, and quantity. It determines the gem amount
+from `src/purchase_contract.js`, records fulfillment idempotently, then
+consumes the Play product. The client credits the exact server-returned
+quantity to the UID-scoped local `GemWallet` only after a fulfilled response.
+The wallet stores the backend's token hash as a persistent local idempotency
+key; raw purchase tokens are not written to local storage or logs.
+
+On Android debug builds App Check uses the debug provider. Register that
+debug token in Firebase Console before testing the callable. Release Android
+builds use Play Integrity. The callable continues to enforce both Firebase
+Authentication and App Check.
 
 ## Request contract
 
@@ -60,8 +76,18 @@ later authenticated request free to retry verification.
 5. Review deployed Firestore rules. This repository has no tracked Firestore
    rules, so deployment must not proceed until clients are confirmed unable to
    write `gemPurchaseTransactions` or `players/{uid}/economy/gems`.
-6. Create Play products with IDs matching the server catalog and test the full
-   flow using a licensed test account.
+6. Create these one-time consumable Play products in the app whose package
+   name is configured by `PLAY_PACKAGE_NAME`:
+
+   - `gems.small` — 500 gems — $0.99 reference display price
+   - `gems.medium` — 1,300 gems — $2.99 reference display price
+   - `gems.large` — 2,850 gems — $4.99 reference display price
+   - `gems.mega` — 7,200 gems — $9.99 reference display price
+
+   The app reads the localized price from Google Play when the product is
+   available. Reference prices remain display fallbacks; Play Console is the
+   authority for regional prices. Configure each item as a consumable, publish
+   it to the intended test track, and test with a licensed tester account.
 
 The Play API method used is `purchases.productsv2.getproductpurchasev2`; the
 runtime identity must be authorized for the Android Publisher API. No
@@ -69,9 +95,22 @@ credentials or access are assumed to be configured by this repository.
 
 ## Current limits
 
-- No Flutter Billing integration or checkout is enabled.
-- The paid balance is not merged into the local GemWallet.
+- Google Play Billing is enabled only on Android. Other platforms report that
+  purchases are unavailable.
+- The verified purchase is added to the existing local `GemWallet` after the
+  callable returns. The backend's `paidBalance` remains a separate server
+  record and is not currently fetched or merged across devices. Local wallet
+  storage is user-editable and is not the authority for purchase fulfillment.
+- The wallet remembers up to 10,000 verified transaction hashes. If that
+  ledger is full, local credit fails closed; a server-backed balance reader is
+  needed before the client can recover that case automatically.
+- If the app exits after server fulfillment but before local wallet persistence,
+  Google Play may already have consumed the product. The backend transaction
+  remains idempotent, but no purchase-history/balance reconciliation endpoint
+  currently repairs the local balance across devices or after lost redelivery.
 - A failed Play consume is recoverable by retrying this callable; no scheduled
-  reconciler or RTDN handler is included in this foundation.
+  reconciler or RTDN handler is included.
 - Firestore rules are not created or replaced because the repository does not
   contain the current rules needed to preserve the existing player repository.
+- No player-data restore/apply, migration, cloud sync, or general purchase
+  coordinator is included.

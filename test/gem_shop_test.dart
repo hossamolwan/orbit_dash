@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:orbit_dash/audio/game_audio_manager.dart';
@@ -62,6 +64,27 @@ void main() {
     final restored = GemWallet();
     await restored.load();
     expect(restored.balance, 42);
+  });
+
+  testWidgets('shop shows the verified balance after purchase success', (
+    tester,
+  ) async {
+    final service = _SuccessfulGemPurchaseService();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: GemShopDialog(balance: 42, service: service)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('BUY').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('YOUR BALANCE  542 G'), findsOneWidget);
+    expect(
+      find.text('Purchase successful. Your Gem balance has been updated.'),
+      findsOneWidget,
+    );
+    await service.dispose();
   });
 
   testWidgets(
@@ -165,4 +188,31 @@ class _GemShopAudio extends GameAudioController {
   void playEffect(GameSoundEffect effect) {}
   @override
   Future<void> shutdown() async {}
+}
+
+class _SuccessfulGemPurchaseService implements GemPurchaseService {
+  final StreamController<GemPurchaseResult> _updates =
+      StreamController<GemPurchaseResult>.broadcast();
+
+  @override
+  Stream<GemPurchaseResult> get updates => _updates.stream;
+
+  @override
+  bool get isAvailable => true;
+
+  @override
+  bool productAvailable(String productId) => true;
+
+  @override
+  String? storePrice(String productId) => r'$0.99';
+
+  @override
+  Future<void> loadProducts() async {}
+
+  @override
+  Future<GemPurchaseResult> purchase(GemPackage package) async =>
+      const GemPurchaseResult(GemPurchaseStatus.successful, balance: 542);
+
+  @override
+  Future<void> dispose() => _updates.close();
 }

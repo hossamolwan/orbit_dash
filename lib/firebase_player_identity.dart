@@ -1,4 +1,5 @@
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_app_check/firebase_app_check.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
@@ -103,6 +104,7 @@ typedef FirebaseInitializer = Future<void> Function(FirebaseOptions? options);
 typedef FirebaseIdentityProviderFactory = PlayerIdentityProvider Function();
 
 Future<void>? _firebaseInitialization;
+Future<void>? _firebaseAppCheckActivation;
 
 Future<void> _initializeFirebase(FirebaseOptions options) {
   if (Firebase.apps.isNotEmpty) return Future<void>.value();
@@ -111,6 +113,29 @@ Future<void> _initializeFirebase(FirebaseOptions options) {
         _firebaseInitialization = null;
         throw error;
       });
+}
+
+Future<void> _activateFirebaseAppCheck() {
+  if (_firebaseAppCheckActivation != null) {
+    return _firebaseAppCheckActivation!;
+  }
+  final activation = switch (defaultTargetPlatform) {
+    TargetPlatform.android => FirebaseAppCheck.instance.activate(
+      providerAndroid: kDebugMode
+          ? const AndroidDebugProvider()
+          : const AndroidPlayIntegrityProvider(),
+    ),
+    TargetPlatform.iOS => FirebaseAppCheck.instance.activate(
+      providerApple: kDebugMode
+          ? const AppleDebugProvider()
+          : const AppleAppAttestWithDeviceCheckFallbackProvider(),
+    ),
+    _ => Future<void>.value(),
+  };
+  return _firebaseAppCheckActivation = activation.catchError((Object error) {
+    _firebaseAppCheckActivation = null;
+    throw error;
+  });
 }
 
 /// Creates an identity service without making Firebase configuration mandatory
@@ -126,6 +151,9 @@ Future<PlayerIdentityService> createFirebasePlayerIdentityService({
       await initializeFirebase(firebaseOptions);
     } else {
       await _initializeFirebase(firebaseOptions);
+    }
+    if (initializeFirebase == null && providerFactory == null) {
+      await _activateFirebaseAppCheck();
     }
     final provider =
         providerFactory?.call() ??

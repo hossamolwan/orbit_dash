@@ -52,23 +52,58 @@ const gemPackages = <GemPackage>[
   ),
 ];
 
-enum GemPurchaseStatus { unavailable }
+enum GemPurchaseStatus {
+  unavailable,
+  initiated,
+  pending,
+  verifying,
+  successful,
+  canceled,
+  failed,
+  verificationFailed,
+}
 
 class GemPurchaseResult {
-  const GemPurchaseResult(this.status);
+  const GemPurchaseResult(this.status, {this.balance});
   final GemPurchaseStatus status;
+  final int? balance;
 }
 
-/// Payment provider boundary. No local wallet mutation is permitted here.
+/// Payment provider boundary. Only a server-verified transaction can mutate
+/// the local wallet.
 abstract interface class GemPurchaseService {
   Future<GemPurchaseResult> purchase(GemPackage package);
+  Stream<GemPurchaseResult> get updates;
+  bool get isAvailable;
+  bool productAvailable(String productId);
+  String? storePrice(String productId);
+  Future<void> loadProducts();
+  Future<void> dispose();
 }
 
-/// Phase 1 implementation: safely reports that checkout is not available.
+/// Safe fallback used for local-only sessions and unsupported platforms.
 class UnavailableGemPurchaseService implements GemPurchaseService {
   const UnavailableGemPurchaseService();
 
   @override
   Future<GemPurchaseResult> purchase(GemPackage package) async =>
       const GemPurchaseResult(GemPurchaseStatus.unavailable);
+
+  @override
+  Stream<GemPurchaseResult> get updates => const Stream.empty();
+
+  @override
+  bool get isAvailable => false;
+
+  @override
+  bool productAvailable(String productId) => false;
+
+  @override
+  String? storePrice(String productId) => null;
+
+  @override
+  Future<void> loadProducts() async {}
+
+  @override
+  Future<void> dispose() async {}
 }

@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'account_scoped_preferences.dart';
 import 'daily_challenges.dart' show isValidDailyChallengeEntry;
+import 'gem_wallet.dart';
 import 'local_data_validation.dart';
 import 'skins.dart' show ShipSkinId, OrbitSkinId, CoreSkinId, TrailSkinId;
 
@@ -340,7 +341,8 @@ LocalDataDomainResult _wallet(Map<String, Object?> values) {
       );
     }
     final version = decoded['version'];
-    if (version is! int || (version != 1 && version != 2 && version != 3)) {
+    if (version is! int ||
+        (version != 1 && version != 2 && version != 3 && version != 4)) {
       return _result(
         LocalDataPresence.invalid,
         present: [key],
@@ -444,6 +446,22 @@ LocalDataDomainResult _wallet(Map<String, Object?> values) {
             present: [key],
             version: version,
             issue: 'invalidRewardLedger',
+          );
+        }
+      }
+      if (version == 4) {
+        final transactions = decoded['verifiedPurchaseTransactions'];
+        if (transactions is! List ||
+            transactions.length > GemWallet.maxVerifiedPurchaseTransactions ||
+            transactions.any(
+              (id) => id is! String || !RegExp(r'^[a-f0-9]{64}$').hasMatch(id),
+            ) ||
+            transactions.cast<String>().toSet().length != transactions.length) {
+          return _result(
+            LocalDataPresence.invalid,
+            present: [key],
+            version: version,
+            issue: 'invalidVerifiedPurchaseLedger',
           );
         }
       }

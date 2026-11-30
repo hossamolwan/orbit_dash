@@ -14,6 +14,8 @@ const {
   transactionIdForToken,
 } = require('./purchase_contract');
 
+const { COSMETIC_CATALOG, parseCosmeticPurchaseRequest, calculateCosmeticPurchase } = require('./cosmetic_purchase_contract');
+
 const playPackageName = defineString('PLAY_PACKAGE_NAME', { default: '' });
 const androidPublisherScope =
   'https://www.googleapis.com/auth/androidpublisher';
@@ -415,6 +417,109 @@ exports.verifyAndFulfillGemPurchase = onCall(
       transactionId,
       state: settled.state,
       gemQuantityGranted: settled.gemQuantityGranted,
+    };
+  },
+);
+
+exports.purchaseCosmetic = onCall(
+  { enforceAppCheck: true, maxInstances: 5 },
+  async (request) => {
+    if (!request.auth?.uid) {
+      throw new HttpsError('unauthenticated', 'Sign-in is required.');
+    }
+    const parsed = parseCosmeticPurchaseRequest(request.data);
+    if (!parsed) {
+      throw new HttpsError('invalid-argument', 'A valid cosmetic item ID is required.');
+    }
+
+    const uid = request.auth.uid;
+    const item = COSMETIC_CATALOG[parsed.itemId];
+    const balanceDocument = walletRef(uid);
+    const inventoryDocument = db.collection('players').doc(uid)
+      .collection('inventory').doc('data');
+
+    return db.runTransaction(async (transaction) => {
+      const balanceSnapshot = await transaction.get(balanceDocument);
+      const inventorySnapshot = await transaction.get(inventoryDocument);
+      const economy = balanceSnapshot.data() ?? {};
+      const inventory = inventorySnapshot.data() ?? {};
+      // Disable spending until the server wallet schema is initialized.
+      if (economy.walletSchemaVersion !== 1 || economy.migrationState !== 'complete' ||
+          !Number.isSafeInteger(economy.earnedBalance) || economy.earnedBalance < 0 ||
+          !Number.isSafeInteger(economy.paidBalance) || economy.paidBalance < 0) {
+        throw new HttpsError('failed-precondition', 'Server wallet is not initialized.');
+      }
+      const earnedBalance = economy.earnedBalance;
+      const paidBalance = economy.paidBalance;
+      const ownedItemIds = inventory.ownedItemIds ?? economy.ownedItemIds ?? [];
+      if (!Array.isArray(ownedItemIds) || ownedItemIds.some((id) => typeof id !== 'string')) {
+        throw new HttpsError('failed-precondition', 'Server inventory data is invalid.');
+      }
+
+      const outcome = calculateCosmeticPurchase({
+        itemId: parsed.itemId,
+        earnedBalance,
+        paidBalance,
+        ownedItemIds,
+      });
+      if (outcome.status === 'already_owned') {
+        return { status: outcome.status, earnedBalance, paidBalance, ownedItemIds };
+      }
+      if (outcome.status === 'insufficient_funds') {
+        throw new HttpsError('failed-precondition', 'Insufficient gem balance.');
+      }
+
+      const now = FieldValue.serverTimestamp();
+      transaction.set(balanceDocument, {
+        earnedBalance: outcome.earnedBalance,
+        paidBalance: outcome.paidBalance,
+        updatedAt: now,
+      }, { merge: true });
+      transaction.set(inventoryDocument, {
+        schemaVersion: inventory.schemaVersion ?? 1,
+        ownedItemIds: outcome.ownedItemIds,
+        updatedAt: now,
+      }, { merge: true });
+
+      return {
+        status: outcome.status,
+        itemId: parsed.itemId,
+        price: item.price,
+        earnedBalance: outcome.earnedBalance,
+        paidBalance: outcome.paidBalance,
+        ownedItemIds: outcome.ownedItemIds,
+      };
+    });
+  },
+);
+
+exports.getGemWalletStatus = onCall(
+  { enforceAppCheck: true, maxInstances: 10 },
+  async (request) => {
+    if (!request.auth?.uid) {
+      throw new HttpsError('unauthenticated', 'Sign-in is required.');
+    }
+
+    const uid = request.auth.uid;
+    const balanceSnapshot = await walletRef(uid).get();
+    const inventorySnapshot = await db.collection('players').doc(uid)
+      .collection('inventory').doc('data').get();
+    const economy = balanceSnapshot.data() ?? {};
+    const inventory = inventorySnapshot.data() ?? {};
+    const initialized = economy.walletSchemaVersion === 1 &&
+      economy.migrationState === 'complete' &&
+      Number.isSafeInteger(economy.earnedBalance) && economy.earnedBalance >= 0 &&
+      Number.isSafeInteger(economy.paidBalance) && economy.paidBalance >= 0;
+
+    return {
+      initialized,
+      migrationState: economy.migrationState ?? 'pending',
+      legacyMigrationRequired: !initialized,
+      earnedBalance: initialized ? economy.earnedBalance : 0,
+      paidBalance: initialized ? economy.paidBalance : 0,
+      ownedItemIds: Array.isArray(inventory.ownedItemIds)
+        ? inventory.ownedItemIds
+        : [],
     };
   },
 );

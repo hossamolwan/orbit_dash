@@ -85,6 +85,27 @@ void main() {
     expect(after, before);
   });
 
+  test(
+    'wallet v4 accepts a valid verified purchase transaction ledger',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        AccountScopedPreferences.keyFor(playerA, GemKeys.state): jsonEncode({
+          'version': 4,
+          'balance': 500,
+          'dailyRewardLedger': <Object?>[],
+          'purchases': <String, int>{},
+          'verifiedPurchaseTransactions': <String>['a' * 64],
+        }),
+      });
+
+      final snapshot = await LocalDataPreflight(playerId: playerA).inspect();
+      expect(
+        snapshot.domains[LocalDataDomain.gemWallet]!.presence,
+        LocalDataPresence.present,
+      );
+    },
+  );
+
   test('wallet and daily dates use strict calendar validation', () async {
     expect(LocalDataValidation.isValidCalendarDate('2024-02-29'), isTrue);
     expect(LocalDataValidation.isValidCalendarDate('2023-02-29'), isFalse);

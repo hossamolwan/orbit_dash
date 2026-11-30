@@ -9,6 +9,7 @@ import 'package:orbit_dash/data/player/player_lifecycle_coordinator.dart';
 import 'package:orbit_dash/firebase_player_identity.dart';
 import 'package:orbit_dash/gem_wallet.dart';
 import 'package:orbit_dash/gem_shop.dart';
+import 'package:orbit_dash/gem_purchase_service.dart';
 import 'package:orbit_dash/local_data_preflight.dart';
 import 'package:orbit_dash/local_data_quarantine.dart';
 import 'package:orbit_dash/player_identity.dart';
@@ -16,6 +17,8 @@ import 'package:orbit_dash/player_statistics.dart';
 import 'package:orbit_dash/skins.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -1050,6 +1053,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
   late final SkinStore _skinStore;
   late final AppearanceStore _appearanceStore;
   late final GemWallet _wallet;
+  late final GemPurchaseService? _gemPurchaseService;
   bool get _debugCosmeticTestingEnabled => isDebugCosmeticTestingEnabled(
     isDebugBuild: kDebugMode,
     requested: _debugCosmeticTestingRequested,
@@ -1117,6 +1121,9 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     _skinStore = SkinStore(playerId: _playerId);
     _appearanceStore = AppearanceStore(playerId: _playerId);
     _wallet = GemWallet(playerId: _playerId);
+    _gemPurchaseService = _createGemPurchaseService(
+      widget.session?.identity.id,
+    );
     _achievementStore = AchievementStore(
       playerId: _playerId,
       loadPreferences: widget.testDriver?.achievementPreferencesLoader,
@@ -1176,6 +1183,28 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     );
     _featureStoresReady = _preflightThenLoadFeatureStores();
     unawaited(_featureStoresReady);
+  }
+
+  GemPurchaseService? _createGemPurchaseService(String? sessionUid) {
+    if (sessionUid == null || sessionUid.isEmpty || sessionUid != _playerId) {
+      return null;
+    }
+    try {
+      if (Firebase.apps.isEmpty ||
+          FirebaseAuth.instance.currentUser?.uid != sessionUid) {
+        return null;
+      }
+      return GooglePlayGemPurchaseService(
+        uid: sessionUid,
+        wallet: _wallet,
+        auth: FirebaseAuth.instance,
+        onBalanceChanged: (_) {
+          if (mounted) setState(() {});
+        },
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> _preflightThenLoadFeatureStores() async {
@@ -1710,8 +1739,13 @@ class _OrbitGamePageState extends State<OrbitGamePage>
   void _openGemShop() {
     showDialog<void>(
       context: context,
-      builder: (_) => GemShopDialog(balance: _wallet.balance),
-    );
+      builder: (_) => GemShopDialog(
+        balance: _wallet.balance,
+        service: _gemPurchaseService ?? const UnavailableGemPurchaseService(),
+      ),
+    ).then((_) {
+      if (mounted) setState(() {});
+    });
   }
 
   Widget _getGemsButton({required bool compactWidth}) => Semantics(
@@ -1953,6 +1987,8 @@ class _OrbitGamePageState extends State<OrbitGamePage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _orbitUnlockTimer?.cancel();
+    final gemPurchaseService = _gemPurchaseService;
+    if (gemPurchaseService != null) unawaited(gemPurchaseService.dispose());
     _ticker.dispose();
     _audio.removeListener(_audioSettingsChanged);
     unawaited(_audio.shutdown());
@@ -5086,9 +5122,63 @@ class GemShopDialog extends StatefulWidget {
 }
 
 class _GemShopDialogState extends State<GemShopDialog> {
+  StreamSubscription<GemPurchaseResult>? _purchaseUpdates;
   String? _selectedId;
   bool _pending = false;
+  bool _catalogLoading = false;
+  late int _balance;
   String? _message;
+
+  @override
+  void initState() {
+    super.initState();
+    _balance = widget.balance;
+    _purchaseUpdates = widget.service.updates.listen(_showPurchaseUpdate);
+    if (widget.service.isAvailable) {
+      _catalogLoading = true;
+      unawaited(_loadProducts());
+    }
+  }
+
+  Future<void> _loadProducts() async {
+    await widget.service.loadProducts();
+    if (mounted) setState(() => _catalogLoading = false);
+  }
+
+  void _showPurchaseUpdate(GemPurchaseResult result) {
+    if (!mounted) return;
+    setState(() {
+      if (result.balance != null) _balance = result.balance!;
+      _message = _purchaseMessage(result.status);
+      if (result.status != GemPurchaseStatus.initiated &&
+          result.status != GemPurchaseStatus.verifying) {
+        _pending = false;
+      }
+    });
+  }
+
+  String? _purchaseMessage(GemPurchaseStatus status) => switch (status) {
+    GemPurchaseStatus.unavailable =>
+      widget.service.isAvailable
+          ? 'Purchases are unavailable right now. Your Gem balance has not changed.'
+          : 'Purchases are coming soon. Your Gem balance has not changed.',
+    GemPurchaseStatus.initiated => 'Opening Google Play checkout…',
+    GemPurchaseStatus.verifying => 'Verifying your purchase securely…',
+    GemPurchaseStatus.pending => 'Your purchase is pending. Gems will be added after Google Play confirms it.',
+    GemPurchaseStatus.successful =>
+      'Purchase successful. Your Gem balance has been updated.',
+    GemPurchaseStatus.canceled =>
+      'Purchase canceled. Your balance has not changed.',
+    GemPurchaseStatus.failed =>
+      'Purchase could not be completed. Please try again later.',
+    GemPurchaseStatus.verificationFailed => 'We could not verify this purchase yet. No gems were added. Tap BUY to retry verification.',
+  };
+
+  @override
+  void dispose() {
+    unawaited(_purchaseUpdates?.cancel());
+    super.dispose();
+  }
 
   Future<void> _purchase(GemPackage package) async {
     if (_pending) return;
@@ -5099,20 +5189,22 @@ class _GemShopDialogState extends State<GemShopDialog> {
     try {
       final result = await widget.service.purchase(package);
       if (!mounted) return;
-      setState(
-        () => _message = result.status == GemPurchaseStatus.unavailable
-            ? 'Purchases are coming soon. Your Gem balance has not changed.'
-            : 'Purchase could not be completed.',
-      );
+      setState(() {
+        if (result.balance != null) _balance = result.balance!;
+        _message = _purchaseMessage(result.status);
+        _pending =
+            result.status == GemPurchaseStatus.initiated ||
+            result.status == GemPurchaseStatus.verifying;
+      });
     } catch (_) {
       if (mounted) {
-        setState(
-          () => _message =
-              'Purchase could not be completed. Please try again later.',
-        );
+        setState(() {
+          _message = _purchaseMessage(GemPurchaseStatus.failed);
+          _pending = false;
+        });
       }
     } finally {
-      if (mounted) setState(() => _pending = false);
+      if (mounted && _pending) setState(() => _pending = false);
     }
   }
 
@@ -5143,7 +5235,7 @@ class _GemShopDialogState extends State<GemShopDialog> {
             ),
             const SizedBox(height: 5),
             Text(
-              'YOUR BALANCE  ${widget.balance} G',
+              'YOUR BALANCE  $_balance G',
               key: const ValueKey('gem-shop-balance'),
               style: const TextStyle(
                 color: Color(0xffffd66e),
@@ -5245,7 +5337,9 @@ class _GemShopDialogState extends State<GemShopDialog> {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Text(
-                  package.displayPrice ?? '—',
+                  widget.service.storePrice(package.id) ??
+                      package.displayPrice ??
+                      '—',
                   style: const TextStyle(
                     color: Color(0xffaebbd2),
                     fontSize: 10,
@@ -5253,14 +5347,20 @@ class _GemShopDialogState extends State<GemShopDialog> {
                 ),
                 const SizedBox(height: 4),
                 FilledButton(
-                  onPressed: _pending ? null : () => _purchase(package),
+                  onPressed: _pending || _catalogLoading
+                      ? null
+                      : () => _purchase(package),
                   child: _pending
                       ? const SizedBox(
                           width: 14,
                           height: 14,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Text('NOT AVAILABLE'),
+                      : Text(
+                          widget.service.productAvailable(package.id)
+                              ? 'BUY'
+                              : 'NOT AVAILABLE',
+                        ),
                 ),
               ],
             ),

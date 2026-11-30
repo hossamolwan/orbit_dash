@@ -66,7 +66,7 @@ void main() {
         ) as Map<String, dynamic>;
         expect(wallet.balance, 17);
         expect(wallet.owns('ship.emerald'), isTrue);
-        expect(saved['version'], 3);
+        expect(saved['version'], 4);
         expect(saved['dailyRewardLedger'], [
           {
             'date': '2026-10-17',
