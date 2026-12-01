@@ -14,7 +14,7 @@ const {
   transactionIdForToken,
 } = require('./purchase_contract');
 
-const { COSMETIC_CATALOG, parseCosmeticPurchaseRequest, calculateCosmeticPurchase } = require('./cosmetic_purchase_contract');
+const { COSMETIC_CATALOG, parseCosmeticPurchaseRequest, calculateCosmeticPurchase, readCanonicalInventory } = require('./cosmetic_purchase_contract');
 
 const playPackageName = defineString('PLAY_PACKAGE_NAME', { default: '' });
 const androidPublisherScope =
@@ -443,32 +443,42 @@ exports.purchaseCosmetic = onCall(
       const inventorySnapshot = await transaction.get(inventoryDocument);
       const economy = balanceSnapshot.data() ?? {};
       const inventory = inventorySnapshot.data() ?? {};
-      // Disable spending until the server wallet schema is initialized.
       if (economy.walletSchemaVersion !== 1 || economy.migrationState !== 'complete' ||
           !Number.isSafeInteger(economy.earnedBalance) || economy.earnedBalance < 0 ||
           !Number.isSafeInteger(economy.paidBalance) || economy.paidBalance < 0) {
         throw new HttpsError('failed-precondition', 'Server wallet is not initialized.');
       }
-      const earnedBalance = economy.earnedBalance;
-      const paidBalance = economy.paidBalance;
-      const ownedItemIds = inventory.ownedItemIds ?? economy.ownedItemIds ?? [];
-      if (!Array.isArray(ownedItemIds) || ownedItemIds.some((id) => typeof id !== 'string')) {
-        throw new HttpsError('failed-precondition', 'Server inventory data is invalid.');
+
+      const canonicalInventory = readCanonicalInventory(inventory);
+      if (!canonicalInventory) {
+        throw new HttpsError('failed-precondition', 'Server inventory data is invalid or requires migration.');
       }
 
       const outcome = calculateCosmeticPurchase({
         itemId: parsed.itemId,
-        earnedBalance,
-        paidBalance,
-        ownedItemIds,
+        earnedBalance: economy.earnedBalance,
+        paidBalance: economy.paidBalance,
+        ownedItemIds: canonicalInventory.payload.ownedItemIds,
       });
       if (outcome.status === 'already_owned') {
-        return { status: outcome.status, earnedBalance, paidBalance, ownedItemIds };
+        return {
+          status: outcome.status,
+          earnedBalance: economy.earnedBalance,
+          paidBalance: economy.paidBalance,
+        };
       }
       if (outcome.status === 'insufficient_funds') {
         throw new HttpsError('failed-precondition', 'Insufficient gem balance.');
       }
+      if (outcome.status !== 'purchased') {
+        throw new HttpsError('failed-precondition', 'Cosmetic purchase data is invalid.');
+      }
 
+      const nextPayload = {
+        schemaVersion: 1,
+        ownedItemIds: outcome.ownedItemIds,
+        equipped: canonicalInventory.payload.equipped,
+      };
       const now = FieldValue.serverTimestamp();
       transaction.set(balanceDocument, {
         earnedBalance: outcome.earnedBalance,
@@ -476,8 +486,10 @@ exports.purchaseCosmetic = onCall(
         updatedAt: now,
       }, { merge: true });
       transaction.set(inventoryDocument, {
-        schemaVersion: inventory.schemaVersion ?? 1,
-        ownedItemIds: outcome.ownedItemIds,
+        sync: {
+          revision: canonicalInventory.revision + 1,
+          payload: nextPayload,
+        },
         updatedAt: now,
       }, { merge: true });
 
@@ -487,7 +499,6 @@ exports.purchaseCosmetic = onCall(
         price: item.price,
         earnedBalance: outcome.earnedBalance,
         paidBalance: outcome.paidBalance,
-        ownedItemIds: outcome.ownedItemIds,
       };
     });
   },

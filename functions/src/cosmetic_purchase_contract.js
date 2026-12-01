@@ -77,4 +77,69 @@ function calculateCosmeticPurchase({ itemId, earnedBalance, paidBalance, ownedIt
   };
 }
 
-module.exports = { COSMETIC_CATALOG, calculateCosmeticPurchase, parseCosmeticPurchaseRequest };
+const DEFAULT_EQUIPPED = Object.freeze({
+  ship: 'ship.defaultSkin',
+  orbit: 'orbit.defaultOrbit',
+  core: 'core.defaultCore',
+  trail: 'trail.classic',
+});
+
+const DEFAULT_OWNED = Object.freeze(Object.values(DEFAULT_EQUIPPED));
+
+function readCanonicalInventory(inventoryDocument) {
+  if (!inventoryDocument || Object.keys(inventoryDocument).length === 0) {
+    return {
+      revision: 0,
+      payload: {
+        schemaVersion: 1,
+        ownedItemIds: [...DEFAULT_OWNED],
+        equipped: { ...DEFAULT_EQUIPPED },
+      },
+    };
+  }
+
+  const sync = inventoryDocument.sync;
+  if (!sync || !Number.isSafeInteger(sync.revision) || sync.revision < 1 ||
+      !sync.payload || typeof sync.payload !== 'object' || Array.isArray(sync.payload)) {
+    return null;
+  }
+
+  const payload = sync.payload;
+  const allowedPayloadFields = new Set(['schemaVersion', 'ownedItemIds', 'equipped']);
+  if (Object.keys(payload).some((field) => !allowedPayloadFields.has(field))) return null;
+
+  const allowedEquippedFields = new Set(['ship', 'orbit', 'core', 'trail']);
+  const allowed = new Set(Object.keys(COSMETIC_CATALOG));
+  const slots = ['ship', 'orbit', 'core', 'trail'];
+
+  if (payload.schemaVersion !== 1 || !Array.isArray(payload.ownedItemIds) ||
+      payload.ownedItemIds.length > allowed.size ||
+      payload.ownedItemIds.some((id) => typeof id !== 'string' || !allowed.has(id)) ||
+      new Set(payload.ownedItemIds).size !== payload.ownedItemIds.length ||
+      !payload.equipped || typeof payload.equipped !== 'object' ||
+      Array.isArray(payload.equipped) ||
+      Object.keys(payload.equipped).some((slot) => !allowedEquippedFields.has(slot)) ||
+      slots.some((slot) => typeof payload.equipped[slot] !== 'string' ||
+        !allowed.has(payload.equipped[slot]) ||
+        COSMETIC_CATALOG[payload.equipped[slot]].slot !== slot ||
+        !payload.ownedItemIds.includes(payload.equipped[slot])) ||
+      DEFAULT_OWNED.some((id) => !payload.ownedItemIds.includes(id))) {
+    return null;
+  }
+
+  return {
+    revision: sync.revision,
+    payload: {
+      schemaVersion: 1,
+      ownedItemIds: [...payload.ownedItemIds],
+      equipped: { ...payload.equipped },
+    },
+  };
+}
+
+module.exports = {
+  COSMETIC_CATALOG,
+  calculateCosmeticPurchase,
+  parseCosmeticPurchaseRequest,
+  readCanonicalInventory,
+};
