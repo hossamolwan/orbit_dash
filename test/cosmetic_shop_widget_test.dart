@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:orbit_dash/audio/game_audio_manager.dart';
@@ -42,10 +43,10 @@ void main() {
   testWidgets('debug mode temporarily equips every market cosmetic', (
     tester,
   ) async {
-    const walletState =
+    const legacyWalletState =
         '{"version":2,"balance":500,"dailyRewardDate":null,"dailyRewardIds":[],"purchases":{"ship.emerald":40,"orbit.aurora":60,"core.crimson":75,"trail.solar":100}}';
     SharedPreferences.setMockInitialValues({
-      AccountScopedPreferences.localKey(GemWallet.stateKey): walletState,
+      AccountScopedPreferences.localKey(GemWallet.stateKey): legacyWalletState,
       AccountScopedPreferences.localKey(SkinStore.selectedSkinKey): 'emerald',
       AccountScopedPreferences.localKey(AppearanceStore.selectedOrbitKey):
           'aurora',
@@ -125,12 +126,24 @@ void main() {
     expect(driver.skinUnlocked(ShipSkinId.phantom), isFalse);
     await driver.flushProgress();
     final preferences = await SharedPreferences.getInstance();
-    expect(
+    final migratedWallet = jsonDecode(
       preferences.getString(
-        AccountScopedPreferences.localKey(GemWallet.stateKey),
-      ),
-      walletState,
+            AccountScopedPreferences.localKey(GemWallet.stateKey),
+          )!,
+    ) as Map<String, dynamic>;
+    expect(migratedWallet['version'], 4);
+    expect(migratedWallet['balance'], 500);
+    expect(migratedWallet['dailyRewardLedger'], isEmpty);
+    expect(
+      migratedWallet['purchases'],
+      {
+        'ship.emerald': 40,
+        'orbit.aurora': 60,
+        'core.crimson': 75,
+        'trail.solar': 100,
+      },
     );
+    expect(migratedWallet['verifiedPurchaseTransactions'], isEmpty);
     expect(
       preferences.getString(
         AccountScopedPreferences.localKey(SkinStore.selectedSkinKey),
