@@ -502,10 +502,7 @@ exports.getGemWalletStatus = onCall(
 
     const uid = request.auth.uid;
     const balanceSnapshot = await walletRef(uid).get();
-    const inventorySnapshot = await db.collection('players').doc(uid)
-      .collection('inventory').doc('data').get();
     const economy = balanceSnapshot.data() ?? {};
-    const inventory = inventorySnapshot.data() ?? {};
     const initialized = economy.walletSchemaVersion === 1 &&
       economy.migrationState === 'complete' &&
       Number.isSafeInteger(economy.earnedBalance) && economy.earnedBalance >= 0 &&
@@ -517,9 +514,6 @@ exports.getGemWalletStatus = onCall(
       legacyMigrationRequired: !initialized,
       earnedBalance: initialized ? economy.earnedBalance : 0,
       paidBalance: initialized ? economy.paidBalance : 0,
-      ownedItemIds: Array.isArray(inventory.ownedItemIds)
-        ? inventory.ownedItemIds
-        : [],
     };
   },
 );

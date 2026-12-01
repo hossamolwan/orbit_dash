@@ -10,7 +10,6 @@ class ServerGemWalletSnapshot {
     required this.legacyMigrationRequired,
     required this.earnedBalance,
     required this.paidBalance,
-    required this.ownedItemIds,
   });
 
   final bool initialized;
@@ -18,7 +17,6 @@ class ServerGemWalletSnapshot {
   final bool legacyMigrationRequired;
   final int earnedBalance;
   final int paidBalance;
-  final Set<String> ownedItemIds;
 
   int get totalBalance => earnedBalance + paidBalance;
 
@@ -27,15 +25,12 @@ class ServerGemWalletSnapshot {
     final legacyRequired = data['legacyMigrationRequired'];
     final earned = data['earnedBalance'];
     final paid = data['paidBalance'];
-    final rawOwned = data['ownedItemIds'];
     if (initialized is! bool ||
         legacyRequired is! bool ||
         earned is! int ||
         paid is! int ||
         earned < 0 ||
-        paid < 0 ||
-        rawOwned is! List ||
-        rawOwned.any((id) => id is! String || id.trim().isEmpty)) {
+        paid < 0) {
       throw const FormatException('Invalid server wallet response.');
     }
     final migrationState = switch (data['migrationState']) {
@@ -59,7 +54,6 @@ class ServerGemWalletSnapshot {
       legacyMigrationRequired: legacyRequired,
       earnedBalance: earned,
       paidBalance: paid,
-      ownedItemIds: Set.unmodifiable(rawOwned.cast<String>()),
     );
   }
 }

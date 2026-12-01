@@ -3,20 +3,18 @@ import 'package:orbit_dash/server_gem_wallet_repository.dart';
 
 void main() {
   group('ServerGemWalletSnapshot', () {
-    test('parses initialized server wallet balances and ownership', () {
+    test('parses initialized server wallet balances', () {
       final snapshot = ServerGemWalletSnapshot.fromMap({
         'initialized': true,
         'migrationState': 'complete',
         'legacyMigrationRequired': false,
         'earnedBalance': 250,
         'paidBalance': 1300,
-        'ownedItemIds': ['ship.emerald', 'orbit.aurora'],
       });
       expect(snapshot.initialized, isTrue);
       expect(snapshot.earnedBalance, 250);
       expect(snapshot.paidBalance, 1300);
       expect(snapshot.totalBalance, 1550);
-      expect(snapshot.ownedItemIds, contains('ship.emerald'));
     });
 
     test('pending wallet returns zero server balances and requires legacy review', () {
@@ -26,7 +24,6 @@ void main() {
         'legacyMigrationRequired': true,
         'earnedBalance': 0,
         'paidBalance': 0,
-        'ownedItemIds': [],
       });
       expect(snapshot.initialized, isFalse);
       expect(snapshot.legacyMigrationRequired, isTrue);
@@ -42,7 +39,6 @@ void main() {
           'legacyMigrationRequired': true,
           'earnedBalance': -1,
           'paidBalance': 0,
-          'ownedItemIds': [],
         }),
         throwsFormatException,
       );
@@ -56,7 +52,6 @@ void main() {
           'legacyMigrationRequired': true,
           'earnedBalance': 1,
           'paidBalance': 0,
-          'ownedItemIds': [],
         }),
         throwsFormatException,
       );
@@ -70,7 +65,6 @@ void main() {
           'legacyMigrationRequired': false,
           'earnedBalance': 100,
           'paidBalance': 0,
-          'ownedItemIds': [],
         }),
         throwsFormatException,
       );
@@ -85,7 +79,6 @@ void main() {
         'legacyMigrationRequired': false,
         'earnedBalance': 20,
         'paidBalance': 40,
-        'ownedItemIds': ['trail.classic'],
       });
       final repository = ServerGemWalletRepository(
         uid: 'player-a',
@@ -97,7 +90,6 @@ void main() {
 
       expect(gateway.calls, 1);
       expect(snapshot.totalBalance, 60);
-      expect(snapshot.ownedItemIds, contains('trail.classic'));
     });
 
     test('rejects unauthenticated request before calling gateway', () async {
@@ -121,7 +113,6 @@ void main() {
           'legacyMigrationRequired': true,
           'earnedBalance': 0,
           'paidBalance': 0,
-          'ownedItemIds': [],
         },
         afterFetch: () => authenticated = false,
       );
