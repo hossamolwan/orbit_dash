@@ -744,6 +744,131 @@ void main() {
       }
     },
   );
+  group('local sync presence classification', () {
+    test('starts as notLoaded before inspection', () {
+      const snapshot = LocalSyncPresenceSnapshot.notLoaded();
+      expect(snapshot.progress, LocalSyncDomainStatus.notLoaded);
+      expect(snapshot.inventory, LocalSyncDomainStatus.notLoaded);
+    });
+
+    test('classifies empty progress and inventory as missing', () async {
+      SharedPreferences.setMockInitialValues({});
+      final snapshot = await LocalDataPreflight(playerId: playerA).inspect();
+      expect(snapshot.syncPresence.progress, LocalSyncDomainStatus.missing);
+      expect(snapshot.syncPresence.inventory, LocalSyncDomainStatus.missing);
+    });
+
+    test('partial valid progress remains projectable with store defaults', () async {
+      SharedPreferences.setMockInitialValues({
+        AccountScopedPreferences.keyFor(playerA, StatsKeys.runsStarted): 3,
+      });
+      final snapshot = await LocalDataPreflight(playerId: playerA).inspect();
+      expect(snapshot.syncPresence.progress, LocalSyncDomainStatus.valid);
+    });
+
+
+    test('ignores invalid local statistics outside the sync contract', () async {
+      SharedPreferences.setMockInitialValues({
+        AccountScopedPreferences.keyFor(playerA, StatsKeys.runsStarted): 4,
+        AccountScopedPreferences.keyFor(playerA, StatsKeys.completedStages):
+            'not-a-stage-list',
+      });
+      final snapshot = await LocalDataPreflight(playerId: playerA).inspect();
+      expect(
+        snapshot.domains[LocalDataDomain.statistics]!.presence,
+        LocalDataPresence.invalid,
+      );
+      expect(snapshot.syncPresence.progress, LocalSyncDomainStatus.valid);
+    });
+
+    test('invalid progress is classified independently from inventory', () async {
+      SharedPreferences.setMockInitialValues({
+        AccountScopedPreferences.keyFor(playerA, StatsKeys.runsStarted): 'bad',
+        AccountScopedPreferences.keyFor(playerA, SkinKeys.selected):
+            ShipSkinId.defaultSkin.name,
+      });
+      final snapshot = await LocalDataPreflight(playerId: playerA).inspect();
+      expect(snapshot.syncPresence.progress, LocalSyncDomainStatus.invalid);
+      expect(snapshot.syncPresence.inventory, LocalSyncDomainStatus.valid);
+    });
+
+    test(
+      'unknown owned cosmetic IDs are unprojectable without loading stores',
+      () async {
+      SharedPreferences.setMockInitialValues({
+        AccountScopedPreferences.keyFor(playerA, GemKeys.state): jsonEncode({
+          'version': 2,
+          'balance': 10,
+          'dailyRewardDate': null,
+          'dailyRewardIds': <String>[],
+          'purchases': <String, int>{'unknown.cosmetic': 1},
+        }),
+      });
+      final snapshot = await LocalDataPreflight(playerId: playerA).inspect();
+        expect(
+          snapshot.syncPresence.inventory,
+          LocalSyncDomainStatus.unprojectable,
+        );
+        expect(snapshot.syncPresence.progress, LocalSyncDomainStatus.missing);
+      },
+    );
+
+    for (final mismatch in <({String description, String key, String selected})>[
+      (description: 'ship', key: SkinKeys.selected, selected: 'nebula'),
+      (
+        description: 'orbit',
+        key: AppearanceKeys.orbit,
+        selected: 'aurora',
+      ),
+      (description: 'core', key: AppearanceKeys.core, selected: 'crimson'),
+      (description: 'trail', key: AppearanceKeys.trail, selected: 'aurora'),
+    ]) {
+      test(
+        'classifies equipped unowned ${mismatch.description} as unprojectable',
+        () async {
+          SharedPreferences.setMockInitialValues({
+            AccountScopedPreferences.keyFor(playerA, GemKeys.state): jsonEncode({
+              'version': 2,
+              'balance': 10,
+              'dailyRewardDate': null,
+              'dailyRewardIds': <String>[],
+              'purchases': <String, int>{},
+            }),
+            AccountScopedPreferences.keyFor(playerA, mismatch.key):
+                mismatch.selected,
+          });
+
+          final snapshot = await LocalDataPreflight(
+            playerId: playerA,
+          ).inspect();
+
+          expect(
+            snapshot.syncPresence.inventory,
+            LocalSyncDomainStatus.unprojectable,
+          );
+        },
+      );
+    }
+
+    test('accepts equipped cosmetics that are present in wallet ownership', () async {
+      SharedPreferences.setMockInitialValues({
+        AccountScopedPreferences.keyFor(playerA, GemKeys.state): jsonEncode({
+          'version': 2,
+          'balance': 10,
+          'dailyRewardDate': null,
+          'dailyRewardIds': <String>[],
+          'purchases': <String, int>{'ship.nebula': 0},
+        }),
+        AccountScopedPreferences.keyFor(playerA, SkinKeys.selected):
+            ShipSkinId.nebula.name,
+      });
+
+      final snapshot = await LocalDataPreflight(playerId: playerA).inspect();
+
+      expect(snapshot.syncPresence.inventory, LocalSyncDomainStatus.valid);
+    });
+  });
+
 }
 
 class _StubAudioController extends GameAudioController {

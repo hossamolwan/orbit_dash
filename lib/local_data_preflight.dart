@@ -6,10 +6,35 @@ import 'account_scoped_preferences.dart';
 import 'daily_challenges.dart' show isValidDailyChallengeEntry;
 import 'gem_wallet.dart';
 import 'local_data_validation.dart';
-import 'skins.dart' show ShipSkinId, OrbitSkinId, CoreSkinId, TrailSkinId;
+import 'player_sync_contracts.dart' show PlayerSyncInventory;
+import 'skins.dart' show ShipSkinId, OrbitSkinId, CoreSkinId, TrailSkinId, OrbitSkinIdentity, CoreSkinIdentity;
 
 /// Availability of one locally persisted player-data domain.
 enum LocalDataPresence { missing, present, invalid }
+
+/// Readiness of a local domain for a future sync projection.
+enum LocalSyncDomainStatus { notLoaded, missing, valid, invalid, unprojectable }
+
+enum LocalSyncDomain { progress, inventory }
+
+class LocalSyncPresenceSnapshot {
+  const LocalSyncPresenceSnapshot({
+    required this.progress,
+    required this.inventory,
+  });
+
+  const LocalSyncPresenceSnapshot.notLoaded()
+    : progress = LocalSyncDomainStatus.notLoaded,
+      inventory = LocalSyncDomainStatus.notLoaded;
+
+  final LocalSyncDomainStatus progress;
+  final LocalSyncDomainStatus inventory;
+
+  LocalSyncDomainStatus operator [](LocalSyncDomain domain) => switch (domain) {
+    LocalSyncDomain.progress => progress,
+    LocalSyncDomain.inventory => inventory,
+  };
+}
 
 /// Stable identifiers for the local domains inspected before store loading.
 enum LocalDataDomain {
@@ -62,6 +87,7 @@ class LocalDataInventorySnapshot {
     required Map<LocalDataDomain, LocalDataDomainResult> domains,
     required this.legacy,
     this.failureCode,
+    this.syncPresence = const LocalSyncPresenceSnapshot.notLoaded(),
   }) : domains = Map.unmodifiable(domains);
 
   final String playerId;
@@ -69,6 +95,7 @@ class LocalDataInventorySnapshot {
   final Map<LocalDataDomain, LocalDataDomainResult> domains;
   final LegacyLocalDataInventory legacy;
   final String? failureCode;
+  final LocalSyncPresenceSnapshot syncPresence;
 }
 
 /// Performs non-mutating validation of local account-scoped player data.
@@ -96,6 +123,7 @@ class LocalDataPreflight {
 
     try {
       final scoped = <LocalDataDomain, LocalDataDomainResult>{};
+      final scopedRawValues = <LocalDataDomain, Map<String, Object?>>{};
       final legacy = <LocalDataDomain, LocalDataDomainResult>{};
       final legacyKeys = <String>[];
       for (final spec in _domainSpecs) {
@@ -103,6 +131,7 @@ class LocalDataPreflight {
           for (final field in spec.fields)
             field: preferences.get(_keys.key(field)),
         };
+        scopedRawValues[spec.domain] = Map.unmodifiable(scopedValues);
         scoped[spec.domain] = spec.validate(scopedValues);
 
         final legacyNames = _legacyNames[spec.domain] ?? const <String>[];
@@ -151,6 +180,7 @@ class LocalDataPreflight {
         playerId: playerId,
         isComplete: true,
         domains: scoped,
+        syncPresence: _classifySyncPresence(scoped, scopedRawValues),
         legacy: LegacyLocalDataInventory(
           presence: legacyPresence,
           domains: legacy,
@@ -161,6 +191,113 @@ class LocalDataPreflight {
       return _failedSnapshot(playerId);
     }
   }
+}
+
+LocalSyncPresenceSnapshot _classifySyncPresence(
+  Map<LocalDataDomain, LocalDataDomainResult> domains,
+  Map<LocalDataDomain, Map<String, Object?>> rawValues,
+) {
+  LocalSyncDomainStatus classify(Iterable<LocalDataDomain> requiredDomains) {
+    final results = requiredDomains.map((domain) => domains[domain]!).toList();
+    if (results.any((result) => result.presence == LocalDataPresence.invalid)) {
+      return LocalSyncDomainStatus.invalid;
+    }
+    if (results.every((result) => result.presence == LocalDataPresence.missing)) {
+      return LocalSyncDomainStatus.missing;
+    }
+    return LocalSyncDomainStatus.valid;
+  }
+
+  final progressValues = {
+    ...?rawValues[LocalDataDomain.statistics],
+    ...?rawValues[LocalDataDomain.survivalBestScore],
+  };
+  final progressFields = [
+    StatsKeys.runsStarted,
+    StatsKeys.losses,
+    StatsKeys.shieldAbsorptions,
+    StatsKeys.bestRun,
+    StatsKeys.maxOrbit,
+    SurvivalKeys.best,
+  ];
+  final presentProgressFields = progressFields
+      .where((field) => progressValues[field] != null)
+      .toList(growable: false);
+  final invalidProgress = presentProgressFields.any((field) {
+    final value = progressValues[field];
+    if (field == StatsKeys.maxOrbit) {
+      return value == null ||
+          !LocalDataValidation.isValidMaxOrbit(value);
+    }
+    return value is! int ||
+        value < 0 ||
+        value > LocalDataValidation.maxPersistedCounter;
+  });
+  final progress = invalidProgress
+      ? LocalSyncDomainStatus.invalid
+      : presentProgressFields.isEmpty
+      ? LocalSyncDomainStatus.missing
+      : LocalSyncDomainStatus.valid;
+
+  var inventory = classify([
+    LocalDataDomain.gemWallet,
+    LocalDataDomain.skin,
+    LocalDataDomain.appearance,
+  ]);
+  if (inventory == LocalSyncDomainStatus.valid) {
+    final rawWallet = rawValues[LocalDataDomain.gemWallet]?[GemKeys.state];
+    Map<String, dynamic> purchases = const {};
+    if (rawWallet is String) {
+      try {
+        final decoded = jsonDecode(rawWallet);
+        final rawPurchases = decoded is Map ? decoded['purchases'] : null;
+        if (rawPurchases is Map<String, dynamic>) {
+          purchases = rawPurchases;
+        }
+      } on FormatException {
+        // The domain validator already classifies malformed JSON as invalid.
+      }
+    }
+
+    final ownedItemIds = <String>{
+      ...PlayerSyncInventory.defaultItemIds,
+      ...purchases.keys,
+    };
+    final hasUnknownOwnedItems = purchases.keys.any(
+      (id) => !PlayerSyncInventory.catalogSlots.containsKey(id),
+    );
+    if (hasUnknownOwnedItems) {
+      inventory = LocalSyncDomainStatus.unprojectable;
+    } else {
+      final rawSkin = rawValues[LocalDataDomain.skin]?[SkinKeys.selected];
+      final rawOrbit =
+          rawValues[LocalDataDomain.appearance]?[AppearanceKeys.orbit];
+      final rawCore =
+          rawValues[LocalDataDomain.appearance]?[AppearanceKeys.core];
+      final rawTrail =
+          rawValues[LocalDataDomain.appearance]?[AppearanceKeys.trail];
+
+      final equippedItemIds = <String>[
+        'ship.${rawSkin ?? ShipSkinId.defaultSkin.name}',
+        (OrbitSkinId.values
+                .firstWhere(
+                  (id) => id.name == (rawOrbit ?? OrbitSkinId.defaultOrbit.name),
+                ))
+            .itemId,
+        (CoreSkinId.values
+                .firstWhere(
+                  (id) => id.name == (rawCore ?? CoreSkinId.defaultCore.name),
+                ))
+            .itemId,
+        'trail.${rawTrail ?? TrailSkinId.classic.name}',
+      ];
+      if (equippedItemIds.any((id) => !ownedItemIds.contains(id))) {
+        inventory = LocalSyncDomainStatus.unprojectable;
+      }
+    }
+  }
+
+  return LocalSyncPresenceSnapshot(progress: progress, inventory: inventory);
 }
 
 LocalDataInventorySnapshot _failedSnapshot(String playerId) =>
@@ -180,6 +317,10 @@ LocalDataInventorySnapshot _failedSnapshot(String playerId) =>
         detectedKeys: const [],
       ),
       failureCode: 'preferencesUnavailable',
+      syncPresence: const LocalSyncPresenceSnapshot(
+        progress: LocalSyncDomainStatus.invalid,
+        inventory: LocalSyncDomainStatus.invalid,
+      ),
     );
 
 class _DomainSpec {
