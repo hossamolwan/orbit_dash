@@ -5,6 +5,29 @@ import 'package:orbit_dash/player_sync_contracts.dart';
 
 void main() {
   group('CloudInventorySyncService', () {
+    test('passes the session UID to the authentication guard', () async {
+      String? checkedUid;
+      final repository = _FakeDataSource();
+      final service = CloudInventorySyncService(
+        repository: repository,
+        uid: 'player-a',
+        isAuthenticatedForUid: (uid) {
+          checkedUid = uid;
+          return false;
+        },
+        enabled: true,
+      );
+
+      final result = await service.sync(
+        localInventory: PlayerSyncInventory.defaults(),
+        canBootstrapCloud: true,
+      );
+
+      expect(checkedUid, 'player-a');
+      expect(result.status, CloudInventorySyncStatus.identityChanged);
+      expect(repository.loadCalls, 0);
+    });
+
     test('disabled mode performs no cloud calls', () async {
       final dataSource = _FakeDataSource();
       final service = _service(dataSource, enabled: false);
@@ -19,30 +42,37 @@ void main() {
       expect(dataSource.saveCalls, 0);
     });
 
-    test('uploads local snapshot only when bootstrap is explicitly allowed', () async {
-      final local = _inventory(owned: {'ship.emerald'});
-      final dataSource = _FakeDataSource();
-      final result = await _service(dataSource).sync(
-        localInventory: local,
-        canBootstrapCloud: true,
-      );
+    test(
+      'uploads local snapshot only when bootstrap is explicitly allowed',
+      () async {
+        final local = _inventory(owned: {'ship.emerald'});
+        final dataSource = _FakeDataSource();
+        final result = await _service(dataSource)
+            .sync(localInventory: local, canBootstrapCloud: true);
 
-      expect(result.status, CloudInventorySyncStatus.synchronized);
-      expect(result.didWrite, isTrue);
-      expect(dataSource.saved!.ownedItemIds, contains('ship.emerald'));
-      expect(dataSource.saved!.equipped.ship, 'ship.defaultSkin');
-    });
+        expect(result.status, CloudInventorySyncStatus.synchronized);
+        expect(result.didWrite, isTrue);
+        expect(dataSource.saved!.ownedItemIds, contains('ship.emerald'));
+        expect(dataSource.saved!.equipped.ship, 'ship.defaultSkin');
+      },
+    );
 
-    test('does not bootstrap cloud from defaults when local data is unsafe', () async {
-      final dataSource = _FakeDataSource();
-      final result = await _service(dataSource).sync(
-        localInventory: PlayerSyncInventory.defaults(),
-        canBootstrapCloud: false,
-      );
+    test(
+      'does not bootstrap cloud from defaults when local data is unsafe',
+      () async {
+        final dataSource = _FakeDataSource();
+        final result = await _service(dataSource).sync(
+          localInventory: PlayerSyncInventory.defaults(),
+          canBootstrapCloud: false,
+        );
 
-      expect(result.status, CloudInventorySyncStatus.cloudMissingUnsafeToBootstrap);
-      expect(dataSource.saveCalls, 0);
-    });
+        expect(
+          result.status,
+          CloudInventorySyncStatus.cloudMissingUnsafeToBootstrap,
+        );
+        expect(dataSource.saveCalls, 0);
+      },
+    );
 
     test('unions cloud IDs but never changes local equipped choices', () async {
       final local = _inventory(owned: {'ship.emerald'}, ship: 'ship.emerald');
@@ -51,10 +81,8 @@ void main() {
         cloud: PlayerSyncCloudSnapshot(revision: 4, value: cloud),
       );
 
-      final result = await _service(dataSource).sync(
-        localInventory: local,
-        canBootstrapCloud: false,
-      );
+      final result = await _service(dataSource)
+          .sync(localInventory: local, canBootstrapCloud: false);
 
       expect(result.status, CloudInventorySyncStatus.synchronized);
       expect(
@@ -68,21 +96,22 @@ void main() {
       expect(local.ownedItemIds, isNot(contains('orbit.aurora')));
     });
 
-    test('returns noChanges and avoids writes for equal cloud snapshot', () async {
-      final local = PlayerSyncInventory.defaults();
-      final dataSource = _FakeDataSource(
-        cloud: PlayerSyncCloudSnapshot(revision: 2, value: local),
-      );
+    test(
+      'returns noChanges and avoids writes for equal cloud snapshot',
+      () async {
+        final local = PlayerSyncInventory.defaults();
+        final dataSource = _FakeDataSource(
+          cloud: PlayerSyncCloudSnapshot(revision: 2, value: local),
+        );
 
-      final result = await _service(dataSource).sync(
-        localInventory: local,
-        canBootstrapCloud: false,
-      );
+        final result = await _service(dataSource)
+            .sync(localInventory: local, canBootstrapCloud: false);
 
-      expect(result.status, CloudInventorySyncStatus.noChanges);
-      expect(result.revision, 2);
-      expect(dataSource.saveCalls, 0);
-    });
+        expect(result.status, CloudInventorySyncStatus.noChanges);
+        expect(result.revision, 2);
+        expect(dataSource.saveCalls, 0);
+      },
+    );
 
     test('rejects identity mismatch before reading', () async {
       final dataSource = _FakeDataSource();
@@ -97,7 +126,9 @@ void main() {
 
     test('stops when UID changes after cloud read', () async {
       var authenticated = true;
-      final dataSource = _FakeDataSource(afterLoad: () => authenticated = false);
+      final dataSource = _FakeDataSource(
+        afterLoad: () => authenticated = false,
+      );
       final result = await _service(dataSource, auth: () => authenticated).sync(
         localInventory: PlayerSyncInventory.defaults(),
         canBootstrapCloud: true,
@@ -109,7 +140,9 @@ void main() {
 
     test('reports identity change after a completed cloud write', () async {
       var authenticated = true;
-      final dataSource = _FakeDataSource(afterSave: () => authenticated = false);
+      final dataSource = _FakeDataSource(
+        afterSave: () => authenticated = false,
+      );
       final result = await _service(dataSource, auth: () => authenticated).sync(
         localInventory: PlayerSyncInventory.defaults(),
         canBootstrapCloud: true,
@@ -120,32 +153,33 @@ void main() {
       expect(dataSource.saveCalls, 1);
     });
 
-    test('retries a stale revision once with refreshed cloud snapshot', () async {
-      final local = _inventory(owned: {'ship.emerald'});
-      final dataSource = _FakeDataSource(
-        cloudSnapshots: [
-          const PlayerSyncCloudSnapshot(revision: 1, value: null),
-          PlayerSyncCloudSnapshot(
-            revision: 2,
-            value: _inventory(owned: {'orbit.aurora'}),
-          ),
-        ],
-        staleWrites: 1,
-      );
+    test(
+      'retries a stale revision once with refreshed cloud snapshot',
+      () async {
+        final local = _inventory(owned: {'ship.emerald'});
+        final dataSource = _FakeDataSource(
+          cloudSnapshots: [
+            const PlayerSyncCloudSnapshot(revision: 1, value: null),
+            PlayerSyncCloudSnapshot(
+              revision: 2,
+              value: _inventory(owned: {'orbit.aurora'}),
+            ),
+          ],
+          staleWrites: 1,
+        );
 
-      final result = await _service(dataSource).sync(
-        localInventory: local,
-        canBootstrapCloud: true,
-      );
+        final result = await _service(dataSource)
+            .sync(localInventory: local, canBootstrapCloud: true);
 
-      expect(result.status, CloudInventorySyncStatus.synchronized);
-      expect(dataSource.loadCalls, 2);
-      expect(dataSource.saveCalls, 2);
-      expect(
-        dataSource.saved!.ownedItemIds,
-        containsAll(['ship.emerald', 'orbit.aurora']),
-      );
-    });
+        expect(result.status, CloudInventorySyncStatus.synchronized);
+        expect(dataSource.loadCalls, 2);
+        expect(dataSource.saveCalls, 2);
+        expect(
+          dataSource.saved!.ownedItemIds,
+          containsAll(['ship.emerald', 'orbit.aurora']),
+        );
+      },
+    );
 
     test('bounds stale revision retries and returns staleRevision', () async {
       final dataSource = _FakeDataSource(staleWrites: 5);
@@ -192,9 +226,9 @@ CloudInventorySyncService _service(
   bool enabled = true,
   bool Function()? auth,
 }) => CloudInventorySyncService(
-  dataSource: dataSource,
+  repository: dataSource,
   uid: 'player-a',
-  isAuthenticatedForUid: auth ?? () => true,
+  isAuthenticatedForUid: (_) => auth?.call() ?? true,
   enabled: enabled,
 );
 
@@ -212,7 +246,7 @@ PlayerSyncInventory _inventory({
   ),
 );
 
-class _FakeDataSource implements PlayerSyncDataSource {
+class _FakeDataSource implements PlayerSyncRepository {
   _FakeDataSource({
     this.cloud,
     this.cloudSnapshots,
@@ -233,14 +267,13 @@ class _FakeDataSource implements PlayerSyncDataSource {
   PlayerSyncInventory? saved;
 
   @override
-  Future<PlayerSyncCloudSnapshot<PlayerSyncProgress>> loadSyncProgress(
-    String uid,
-  ) async => const PlayerSyncCloudSnapshot(revision: 0, value: null);
+  Future<PlayerSyncCloudSnapshot<PlayerSyncProgress>>
+  loadSyncProgress() async =>
+      const PlayerSyncCloudSnapshot(revision: 0, value: null);
 
   @override
-  Future<PlayerSyncCloudSnapshot<PlayerSyncInventory>> loadSyncInventory(
-    String uid,
-  ) async {
+  Future<PlayerSyncCloudSnapshot<PlayerSyncInventory>>
+  loadSyncInventory() async {
     loadCalls++;
     afterLoad?.call();
     if (loadError != null) throw loadError!;
@@ -253,24 +286,28 @@ class _FakeDataSource implements PlayerSyncDataSource {
 
   @override
   Future<PlayerSyncWriteResult> saveSyncInventory({
-    required String uid,
     required PlayerSyncInventory inventory,
     required int expectedRevision,
   }) async {
     saveCalls++;
     if (staleWrites > 0) {
       staleWrites--;
-      throw const PlayerSyncWriteException(PlayerSyncWriteFailure.staleRevision);
+      throw const PlayerSyncWriteException(
+        PlayerSyncWriteFailure.staleRevision,
+      );
     }
     saved = inventory;
     afterSave?.call();
-    return PlayerSyncWriteResult(revision: expectedRevision + 1, didWrite: true);
+    return PlayerSyncWriteResult(
+      revision: expectedRevision + 1,
+      didWrite: true,
+    );
   }
 
   @override
   Future<PlayerSyncWriteResult> saveSyncProgress({
-    required String uid,
     required PlayerSyncProgress progress,
     required int expectedRevision,
-  }) async => PlayerSyncWriteResult(revision: expectedRevision + 1, didWrite: true);
+  }) async =>
+      PlayerSyncWriteResult(revision: expectedRevision + 1, didWrite: true);
 }

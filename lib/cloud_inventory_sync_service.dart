@@ -39,12 +39,12 @@ class CloudInventorySyncResult {
 /// This service never applies cloud ownership to local gameplay stores.
 class CloudInventorySyncService {
   CloudInventorySyncService({
-    required PlayerSyncDataSource dataSource,
+    required PlayerSyncRepository repository,
     required String uid,
-    required bool Function() isAuthenticatedForUid,
+    required bool Function(String uid) isAuthenticatedForUid,
     bool enabled = CloudInventorySyncConfig.enabled,
     int staleRevisionRetries = 1,
-  }) : _dataSource = dataSource,
+  }) : _repository = repository,
        _uid = uid,
        _isAuthenticatedForUid = isAuthenticatedForUid,
        _enabled = enabled,
@@ -59,11 +59,13 @@ class CloudInventorySyncService {
     }
   }
 
-  final PlayerSyncDataSource _dataSource;
+  final PlayerSyncRepository _repository;
   final String _uid;
-  final bool Function() _isAuthenticatedForUid;
+  final bool Function(String uid) _isAuthenticatedForUid;
   final bool _enabled;
   final int _staleRevisionRetries;
+
+  bool get isEnabled => _enabled;
 
   Future<CloudInventorySyncResult> sync({
     required PlayerSyncInventory localInventory,
@@ -74,7 +76,7 @@ class CloudInventorySyncService {
         status: CloudInventorySyncStatus.disabled,
       );
     }
-    if (!_isAuthenticatedForUid()) {
+    if (!_isAuthenticatedForUid(_uid)) {
       return const CloudInventorySyncResult(
         status: CloudInventorySyncStatus.identityChanged,
       );
@@ -84,9 +86,9 @@ class CloudInventorySyncService {
     while (true) {
       PlayerSyncCloudSnapshot<PlayerSyncInventory> cloud;
       try {
-        cloud = await _dataSource.loadSyncInventory(_uid);
+        cloud = await _repository.loadSyncInventory();
       } catch (error) {
-        if (!_isAuthenticatedForUid()) {
+        if (!_isAuthenticatedForUid(_uid)) {
           return const CloudInventorySyncResult(
             status: CloudInventorySyncStatus.identityChanged,
           );
@@ -102,7 +104,7 @@ class CloudInventorySyncService {
         );
       }
 
-      if (!_isAuthenticatedForUid()) {
+      if (!_isAuthenticatedForUid(_uid)) {
         return const CloudInventorySyncResult(
           status: CloudInventorySyncStatus.identityChanged,
         );
@@ -130,26 +132,26 @@ class CloudInventorySyncService {
       }
 
       final merged = reconciliation.value!;
-      if (cloud.value != null && _mapsEqual(merged.toMap(), cloud.value!.toMap())) {
+      if (cloud.value != null &&
+          _mapsEqual(merged.toMap(), cloud.value!.toMap())) {
         return CloudInventorySyncResult(
           status: CloudInventorySyncStatus.noChanges,
           revision: cloud.revision,
         );
       }
 
-      if (!_isAuthenticatedForUid()) {
+      if (!_isAuthenticatedForUid(_uid)) {
         return const CloudInventorySyncResult(
           status: CloudInventorySyncStatus.identityChanged,
         );
       }
 
       try {
-        final write = await _dataSource.saveSyncInventory(
-          uid: _uid,
+        final write = await _repository.saveSyncInventory(
           inventory: merged,
           expectedRevision: cloud.revision,
         );
-        if (!_isAuthenticatedForUid()) {
+        if (!_isAuthenticatedForUid(_uid)) {
           return CloudInventorySyncResult(
             status: CloudInventorySyncStatus.identityChanged,
             revision: write.revision,
@@ -164,7 +166,7 @@ class CloudInventorySyncService {
           didWrite: write.didWrite,
         );
       } catch (error) {
-        if (!_isAuthenticatedForUid()) {
+        if (!_isAuthenticatedForUid(_uid)) {
           return const CloudInventorySyncResult(
             status: CloudInventorySyncStatus.identityChanged,
           );
@@ -196,7 +198,8 @@ class CloudInventorySyncService {
 }
 
 bool _mapsEqual(Map<String, Object?> first, Map<String, Object?> second) {
-  if (first.length != second.length || !first.keys.toSet().containsAll(second.keys)) {
+  if (first.length != second.length ||
+      !first.keys.toSet().containsAll(second.keys)) {
     return false;
   }
   for (final key in first.keys) {
@@ -207,7 +210,8 @@ bool _mapsEqual(Map<String, Object?> first, Map<String, Object?> second) {
 
 bool _valuesEqual(Object? first, Object? second) {
   if (first is Map && second is Map) {
-    if (first.length != second.length || !first.keys.toSet().containsAll(second.keys)) {
+    if (first.length != second.length ||
+        !first.keys.toSet().containsAll(second.keys)) {
       return false;
     }
     for (final key in first.keys) {

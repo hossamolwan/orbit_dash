@@ -58,6 +58,7 @@ void main() {
     final game = tester.widget<OrbitGamePage>(find.byType(OrbitGamePage));
     expect(game.session?.identity.id, 'firebase-user-1');
     expect(game.session?.profile.uid, 'firebase-user-1');
+    expect(game.session?.repository, same(repository));
     expect(repository.loadProfileCalls, 1);
   });
 
@@ -101,6 +102,7 @@ void main() {
       settings: const PlayerDataResult<PlayerSettings>.present(
         PlayerSettings(),
       ),
+      repository: _FakePlayerRepository(uid: 'session-player'),
     );
 
     await tester.pumpWidget(

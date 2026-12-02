@@ -63,9 +63,11 @@ class PlayerSessionSnapshot {
     required this.progress,
     required this.inventory,
     required this.settings,
+    required this.repository,
   });
 
   final PlayerIdentity identity;
+  final PlayerRepository repository;
   final PlayerProfile profile;
   final PlayerDataResult<PlayerProgress> progress;
   final PlayerDataResult<PlayerInventory> inventory;
@@ -338,6 +340,7 @@ class PlayerLifecycleCoordinator {
           progress: session.progress!,
           inventory: session.inventory!,
           settings: session.settings!,
+          repository: session.repository!,
         ),
       ),
     );

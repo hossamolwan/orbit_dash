@@ -156,7 +156,6 @@ class OrbitGameTestDriver {
   }
 }
 
-
 class OrbitGamePage extends StatefulWidget {
   const OrbitGamePage({
     super.key,
@@ -201,6 +200,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
   late final AppearanceStore _appearanceStore;
   late final GemWallet _wallet;
   late final GemPurchaseService? _gemPurchaseService;
+  late final CloudInventorySyncService? _cloudInventorySyncService;
   bool get _debugCosmeticTestingEnabled => isDebugCosmeticTestingEnabled(
     isDebugBuild: kDebugMode,
     requested: _debugCosmeticTestingRequested,
@@ -271,6 +271,15 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     _gemPurchaseService = _createGemPurchaseService(
       widget.session?.identity.id,
     );
+    final session = widget.session;
+    _cloudInventorySyncService =
+        session == null || session.identity.id != _playerId
+        ? null
+        : CloudInventorySyncService(
+            repository: session.repository,
+            uid: session.identity.id,
+            isAuthenticatedForUid: _isCloudInventorySyncIdentityCurrent,
+          );
     _achievementStore = AchievementStore(
       playerId: _playerId,
       loadPreferences: widget.testDriver?.achievementPreferencesLoader,
@@ -415,10 +424,88 @@ class _OrbitGamePageState extends State<OrbitGamePage>
           _featureStoresLoaded = true;
           _featureStoreLoadFailed = false;
         });
+        unawaited(_syncCloudInventory());
       }
     } catch (error) {
       debugPrint('Failed to load skin and statistics progress: $error');
       if (mounted) setState(() => _featureStoreLoadFailed = true);
+    }
+  }
+
+  bool _isCloudInventorySyncIdentityCurrent(String uid) {
+    final session = widget.session;
+    if (session == null || uid != _playerId || session.identity.id != uid) {
+      return false;
+    }
+    try {
+      return Firebase.apps.isNotEmpty &&
+          FirebaseAuth.instance.currentUser?.uid == uid;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool _canBootstrapCloudInventory() {
+    final inventory = _localDataInventory;
+    if (inventory == null ||
+        !_featureStoresLoaded ||
+        _featureStoreLoadFailed ||
+        !inventory.isComplete ||
+        inventory.playerId != _playerId ||
+        inventory.legacy.presence != LocalDataPresence.missing ||
+        inventory.legacy.detectedKeys.isNotEmpty ||
+        inventory.domains.values.any(
+          (domain) => domain.presence == LocalDataPresence.invalid,
+        )) {
+      return false;
+    }
+
+    const requiredDomains = [
+      LocalDataDomain.gemWallet,
+      LocalDataDomain.skin,
+      LocalDataDomain.appearance,
+    ];
+    if (requiredDomains.any(
+      (domain) =>
+          inventory.domains[domain]?.presence != LocalDataPresence.present,
+    )) {
+      return false;
+    }
+
+    return _wallet.isLoaded &&
+        _skinStore.isLoaded &&
+        _appearanceStore.isLoaded &&
+        _wallet.playerId == _playerId &&
+        _skinStore.playerId == _playerId &&
+        _appearanceStore.playerId == _playerId;
+  }
+
+  Future<void> _syncCloudInventory() async {
+    final service = _cloudInventorySyncService;
+    if (service == null || !service.isEnabled) return;
+    if (!_featureStoresLoaded ||
+        _featureStoreLoadFailed ||
+        !_isCloudInventorySyncIdentityCurrent(_playerId)) {
+      return;
+    }
+
+    try {
+      final localInventory = PlayerSyncMappers.inventory(
+        wallet: _wallet,
+        shipStore: _skinStore,
+        appearanceStore: _appearanceStore,
+      );
+      final result = await service.sync(
+        localInventory: localInventory,
+        canBootstrapCloud: _canBootstrapCloudInventory(),
+      );
+      if (!result.isSuccessful &&
+          result.status != CloudInventorySyncStatus.disabled) {
+        debugPrint('Cloud inventory sync skipped: ${result.status.name}');
+      }
+    } catch (error) {
+      // Cloud inventory sync must never interrupt local gameplay.
+      debugPrint('Cloud inventory sync failed nonfatally: $error');
     }
   }
 
@@ -2940,4 +3027,3 @@ class _OrbitGamePageState extends State<OrbitGamePage>
         ),
       );
 }
-
