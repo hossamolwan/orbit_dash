@@ -25,6 +25,7 @@ class OrbitGameTestDriver {
     this.preflightPreferencesLoader,
     this.preflightPlayerIdOverride,
     this.quarantineWrite,
+    this.walletWriteString,
   });
 
   final Future<SharedPreferences> Function()? achievementPreferencesLoader;
@@ -32,6 +33,8 @@ class OrbitGameTestDriver {
   final String? preflightPlayerIdOverride;
   final Future<bool> Function(SharedPreferences, String, Object)?
   quarantineWrite;
+  final Future<bool> Function(SharedPreferences, String, String)?
+  walletWriteString;
   int _lifecycleFlushCount = 0;
   int get lifecycleFlushCount => _lifecycleFlushCount;
 
@@ -226,6 +229,9 @@ class _OrbitGamePageState extends State<OrbitGamePage>
   bool _appIsActive = true;
   Future<void> _backgroundProgressFlushes = Future<void>.value();
   bool _purchaseInProgress = false;
+  String? _purchasingItemId;
+  String? _shopFeedbackMessage;
+  bool _shopFeedbackIsError = false;
   bool _debugCosmeticTestingRequested = false;
   ShipSkinId? _debugShipSkin;
   OrbitSkinId? _debugOrbitSkin;
@@ -267,7 +273,10 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     _statisticsStore = PlayerStatisticsStore(playerId: _playerId);
     _skinStore = SkinStore(playerId: _playerId);
     _appearanceStore = AppearanceStore(playerId: _playerId);
-    _wallet = GemWallet(playerId: _playerId);
+    _wallet = GemWallet(
+      playerId: _playerId,
+      writeString: widget.testDriver?.walletWriteString,
+    );
     _gemPurchaseService = _createGemPurchaseService(
       widget.session?.identity.id,
     );
@@ -636,6 +645,19 @@ class _OrbitGamePageState extends State<OrbitGamePage>
       );
   }
 
+  void _showShopFeedback(String message, {bool isError = false}) {
+    if (!mounted) return;
+    setState(() {
+      _shopFeedbackMessage = message;
+      _shopFeedbackIsError = isError;
+    });
+  }
+
+  void _clearShopFeedback() {
+    _shopFeedbackMessage = null;
+    _shopFeedbackIsError = false;
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final isResumed = state == AppLifecycleState.resumed;
@@ -946,6 +968,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
   }
 
   void _returnToMenu() {
+    _clearShopFeedback();
     _ticker.stop();
     _hazards.clear();
     _spawnClock = 0;
@@ -971,6 +994,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
   }
 
   void _openGemShop() {
+    _clearShopFeedback();
     showDialog<void>(
       context: context,
       builder: (_) => GemShopDialog(
@@ -1064,9 +1088,22 @@ class _OrbitGamePageState extends State<OrbitGamePage>
         id,
         ownedItemIds: {'ship.defaultSkin', ..._wallet.purchasedItemIds},
       );
-      if (selected && mounted) setState(() {});
+      if (!mounted) return;
+      if (selected) {
+        setState(() {});
+        _showShopFeedback('Cosmetic equipped.');
+      } else {
+        _showShopFeedback(
+          'Could not equip this cosmetic. Please try again.',
+          isError: true,
+        );
+      }
     } catch (error) {
       debugPrint('Failed to save selected ship skin: $error');
+      _showShopFeedback(
+        'Could not equip this cosmetic. Please try again.',
+        isError: true,
+      );
     }
   }
 
@@ -1074,17 +1111,34 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     if (_purchaseInProgress || skin.price <= 0 || _wallet.owns(skin.itemId)) {
       return;
     }
+    _clearShopFeedback();
     _purchaseInProgress = true;
+    _purchasingItemId = skin.itemId;
+    if (mounted) setState(() {});
     try {
       final purchased = await _wallet.purchase(
         itemId: skin.itemId,
         price: skin.price,
       );
-      if (purchased && mounted) setState(() {});
+      if (!mounted) return;
+      if (purchased) {
+        setState(() {});
+        _showShopFeedback('Cosmetic purchased. Select it again to equip.');
+      } else {
+        _showShopFeedback(
+          'Purchase could not be completed. Check your Gems and try again.',
+          isError: true,
+        );
+      }
     } catch (error) {
       debugPrint('Failed to purchase ship skin: $error');
+      _showShopFeedback(
+        'Purchase failed. Your Gems were not deducted. Please try again.',
+        isError: true,
+      );
     } finally {
       _purchaseInProgress = false;
+      _purchasingItemId = null;
       if (mounted) setState(() {});
     }
   }
@@ -1097,14 +1151,34 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     final skin = orbitSkins.firstWhere((item) => item.id == id);
     if (id != OrbitSkinId.defaultOrbit && !_wallet.owns(skin.itemId)) {
       if (_purchaseInProgress) return;
+      _clearShopFeedback();
       _purchaseInProgress = true;
+      _purchasingItemId = skin.itemId;
+      if (mounted) setState(() {});
       try {
-        await _wallet.purchase(itemId: skin.itemId, price: skin.price);
-        if (mounted) setState(() {});
+        final purchased = await _wallet.purchase(
+          itemId: skin.itemId,
+          price: skin.price,
+        );
+        if (!mounted) return;
+        if (purchased) {
+          setState(() {});
+          _showShopFeedback('Cosmetic purchased. Select it again to equip.');
+        } else {
+          _showShopFeedback(
+            'Purchase could not be completed. Check your Gems and try again.',
+            isError: true,
+          );
+        }
       } catch (error) {
         debugPrint('Failed to purchase orbit skin: $error');
+        _showShopFeedback(
+          'Purchase failed. Your Gems were not deducted. Please try again.',
+          isError: true,
+        );
       } finally {
         _purchaseInProgress = false;
+        _purchasingItemId = null;
         if (mounted) setState(() {});
       }
       return;
@@ -1114,9 +1188,22 @@ class _OrbitGamePageState extends State<OrbitGamePage>
         id,
         ownedItemIds: _wallet.purchasedItemIds,
       );
-      if (selected && mounted) setState(() {});
+      if (!mounted) return;
+      if (selected) {
+        setState(() {});
+        _showShopFeedback('Cosmetic equipped.');
+      } else {
+        _showShopFeedback(
+          'Could not equip this cosmetic. Please try again.',
+          isError: true,
+        );
+      }
     } catch (error) {
       debugPrint('Failed to save selected orbit skin: $error');
+      _showShopFeedback(
+        'Could not equip this cosmetic. Please try again.',
+        isError: true,
+      );
     }
   }
 
@@ -1128,14 +1215,34 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     final skin = coreSkins.firstWhere((item) => item.id == id);
     if (id != CoreSkinId.defaultCore && !_wallet.owns(skin.itemId)) {
       if (_purchaseInProgress) return;
+      _clearShopFeedback();
       _purchaseInProgress = true;
+      _purchasingItemId = skin.itemId;
+      if (mounted) setState(() {});
       try {
-        await _wallet.purchase(itemId: skin.itemId, price: skin.price);
-        if (mounted) setState(() {});
+        final purchased = await _wallet.purchase(
+          itemId: skin.itemId,
+          price: skin.price,
+        );
+        if (!mounted) return;
+        if (purchased) {
+          setState(() {});
+          _showShopFeedback('Cosmetic purchased. Select it again to equip.');
+        } else {
+          _showShopFeedback(
+            'Purchase could not be completed. Check your Gems and try again.',
+            isError: true,
+          );
+        }
       } catch (error) {
         debugPrint('Failed to purchase core skin: $error');
+        _showShopFeedback(
+          'Purchase failed. Your Gems were not deducted. Please try again.',
+          isError: true,
+        );
       } finally {
         _purchaseInProgress = false;
+        _purchasingItemId = null;
         if (mounted) setState(() {});
       }
       return;
@@ -1145,9 +1252,22 @@ class _OrbitGamePageState extends State<OrbitGamePage>
         id,
         ownedItemIds: _wallet.purchasedItemIds,
       );
-      if (selected && mounted) setState(() {});
+      if (!mounted) return;
+      if (selected) {
+        setState(() {});
+        _showShopFeedback('Cosmetic equipped.');
+      } else {
+        _showShopFeedback(
+          'Could not equip this cosmetic. Please try again.',
+          isError: true,
+        );
+      }
     } catch (error) {
       debugPrint('Failed to save selected core skin: $error');
+      _showShopFeedback(
+        'Could not equip this cosmetic. Please try again.',
+        isError: true,
+      );
     }
   }
 
@@ -1159,14 +1279,34 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     final skin = trailSkins.firstWhere((item) => item.id == id);
     if (id != TrailSkinId.classic && !_wallet.owns(skin.itemId)) {
       if (_purchaseInProgress) return;
+      _clearShopFeedback();
       _purchaseInProgress = true;
+      _purchasingItemId = skin.itemId;
+      if (mounted) setState(() {});
       try {
-        await _wallet.purchase(itemId: skin.itemId, price: skin.price);
-        if (mounted) setState(() {});
+        final purchased = await _wallet.purchase(
+          itemId: skin.itemId,
+          price: skin.price,
+        );
+        if (!mounted) return;
+        if (purchased) {
+          setState(() {});
+          _showShopFeedback('Cosmetic purchased. Select it again to equip.');
+        } else {
+          _showShopFeedback(
+            'Purchase could not be completed. Check your Gems and try again.',
+            isError: true,
+          );
+        }
       } catch (error) {
         debugPrint('Failed to purchase trail skin: $error');
+        _showShopFeedback(
+          'Purchase failed. Your Gems were not deducted. Please try again.',
+          isError: true,
+        );
       } finally {
         _purchaseInProgress = false;
+        _purchasingItemId = null;
         if (mounted) setState(() {});
       }
       return;
@@ -1176,9 +1316,22 @@ class _OrbitGamePageState extends State<OrbitGamePage>
         id,
         ownedItemIds: _wallet.purchasedItemIds,
       );
-      if (selected && mounted) setState(() {});
+      if (!mounted) return;
+      if (selected) {
+        setState(() {});
+        _showShopFeedback('Cosmetic equipped.');
+      } else {
+        _showShopFeedback(
+          'Could not equip this cosmetic. Please try again.',
+          isError: true,
+        );
+      }
     } catch (error) {
       debugPrint('Failed to save selected trail skin: $error');
+      _showShopFeedback(
+        'Could not equip this cosmetic. Please try again.',
+        isError: true,
+      );
     }
   }
 
@@ -2044,6 +2197,70 @@ class _OrbitGamePageState extends State<OrbitGamePage>
           fontWeight: FontWeight.w900,
         ),
       ),
+      const SizedBox(height: 4),
+      TextButton.icon(
+        key: const ValueKey('cosmetic-get-gems-button'),
+        onPressed: _purchaseInProgress ? null : _openGemShop,
+        icon: const Icon(Icons.diamond_rounded, size: 15),
+        label: const Text('GET MORE GEMS'),
+        style: TextButton.styleFrom(
+          foregroundColor: const Color(0xffffd66e),
+          visualDensity: VisualDensity.compact,
+          textStyle: const TextStyle(
+            fontSize: 10,
+            fontWeight: FontWeight.w900,
+            letterSpacing: .7,
+          ),
+        ),
+      ),
+      if (_shopFeedbackMessage != null) ...[
+        const SizedBox(height: 6),
+        Container(
+          key: const ValueKey('shop-feedback'),
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          decoration: BoxDecoration(
+            color: _shopFeedbackIsError
+                ? const Color(0x337f2938)
+                : const Color(0x33173c3a),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: _shopFeedbackIsError
+                  ? const Color(0xffd66b7a)
+                  : const Color(0xff4caa91),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                _shopFeedbackIsError
+                    ? Icons.error_outline_rounded
+                    : Icons.check_circle_outline_rounded,
+                size: 16,
+                color: _shopFeedbackIsError
+                    ? const Color(0xffff9aa8)
+                    : const Color(0xff78d9b8),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _shopFeedbackMessage!,
+                  key: const ValueKey('shop-feedback-message'),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: _shopFeedbackIsError
+                        ? const Color(0xffffb5bf)
+                        : const Color(0xffa5f0d4),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
       if (kDebugMode) ...[
         const SizedBox(height: 7),
         OutlinedButton.icon(
@@ -2125,6 +2342,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
                 description: skin.description,
                 rarity: skin.rarity,
                 price: skin.price,
+                itemId: skin.itemId,
                 owned:
                     _debugCosmeticTestingEnabled ||
                     skin.id == OrbitSkinId.defaultOrbit ||
@@ -2159,6 +2377,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
                 description: skin.description,
                 rarity: skin.rarity,
                 price: skin.price,
+                itemId: skin.itemId,
                 owned:
                     _debugCosmeticTestingEnabled ||
                     skin.id == CoreSkinId.defaultCore ||
@@ -2193,6 +2412,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
                 description: skin.description,
                 rarity: skin.rarity,
                 price: skin.price,
+                itemId: skin.itemId,
                 owned:
                     _debugCosmeticTestingEnabled ||
                     skin.id == TrailSkinId.classic ||
@@ -2351,6 +2571,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     required String description,
     required CosmeticRarity rarity,
     required int price,
+    required String itemId,
     required bool owned,
     required bool selected,
     required Color accent,
@@ -2358,7 +2579,10 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     required Future<void> Function() onSelect,
   }) {
     final canAfford = _wallet.balance >= price;
-    final state = selected
+    final isPurchasing = _purchaseInProgress && _purchasingItemId == itemId;
+    final state = isPurchasing
+        ? 'PURCHASING...'
+        : selected
         ? 'EQUIPPED'
         : temporaryTesting
         ? 'TEST - EQUIP'
@@ -2367,7 +2591,9 @@ class _OrbitGamePageState extends State<OrbitGamePage>
         : canAfford
         ? 'BUY - $price GEMS'
         : 'NEED ${price - _wallet.balance} MORE';
-    final statusColor = selected
+    final statusColor = isPurchasing
+        ? const Color(0xffffd66e)
+        : selected
         ? accent
         : temporaryTesting
         ? const Color(0xff65eaff)
@@ -2383,7 +2609,9 @@ class _OrbitGamePageState extends State<OrbitGamePage>
         height: 58,
         child: OutlinedButton(
           key: ValueKey(key),
-          onPressed: owned || canAfford ? () => unawaited(onSelect()) : null,
+          onPressed: !_purchaseInProgress && (owned || canAfford)
+              ? () => unawaited(onSelect())
+              : null,
           style: OutlinedButton.styleFrom(
             alignment: Alignment.centerLeft,
             padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -2497,7 +2725,11 @@ class _OrbitGamePageState extends State<OrbitGamePage>
         _wallet.owns(skin.itemId);
     final selected = _activeShipSkin == skin.id;
     final canAfford = _wallet.balance >= skin.price;
-    final state = selected
+    final isPurchasing =
+        _purchaseInProgress && _purchasingItemId == skin.itemId;
+    final state = isPurchasing
+        ? 'PURCHASING...'
+        : selected
         ? 'EQUIPPED'
         : _debugCosmeticTestingEnabled
         ? 'TEST - EQUIP'
@@ -2506,7 +2738,9 @@ class _OrbitGamePageState extends State<OrbitGamePage>
         : canAfford
         ? 'BUY - ${skin.price} GEMS'
         : 'NEED ${skin.price - _wallet.balance} MORE';
-    final statusColor = selected
+    final statusColor = isPurchasing
+        ? const Color(0xffffd66e)
+        : selected
         ? _skinColor(skin.id)
         : owned
         ? Colors.white70
@@ -2520,7 +2754,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
         height: 58,
         child: OutlinedButton(
           key: ValueKey('skin-option-${skin.id.name}'),
-          onPressed: owned || canAfford
+          onPressed: !_purchaseInProgress && (owned || canAfford)
               ? () => unawaited(_selectSkin(skin.id))
               : null,
           style: OutlinedButton.styleFrom(

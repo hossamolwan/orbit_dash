@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:orbit_dash/audio/game_audio_manager.dart';
@@ -128,21 +130,18 @@ void main() {
     final preferences = await SharedPreferences.getInstance();
     final migratedWallet = jsonDecode(
       preferences.getString(
-            AccountScopedPreferences.localKey(GemWallet.stateKey),
-          )!,
+        AccountScopedPreferences.localKey(GemWallet.stateKey),
+      )!,
     ) as Map<String, dynamic>;
     expect(migratedWallet['version'], 4);
     expect(migratedWallet['balance'], 500);
     expect(migratedWallet['dailyRewardLedger'], isEmpty);
-    expect(
-      migratedWallet['purchases'],
-      {
-        'ship.emerald': 40,
-        'orbit.aurora': 60,
-        'core.crimson': 75,
-        'trail.solar': 100,
-      },
-    );
+    expect(migratedWallet['purchases'], {
+      'ship.emerald': 40,
+      'orbit.aurora': 60,
+      'core.crimson': 75,
+      'trail.solar': 100,
+    });
     expect(migratedWallet['verifiedPurchaseTransactions'], isEmpty);
     expect(
       preferences.getString(
@@ -1041,6 +1040,190 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('cosmetic shop offers direct navigation to the Gem Shop', (
+    tester,
+  ) async {
+    final driver = OrbitGameTestDriver();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: OrbitGamePage(audioController: _ShopAudio(), testDriver: driver),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await driver.flushProgress();
+
+    await tester.tap(find.byTooltip('Cosmetic shop'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('cosmetic-get-gems-button')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('cosmetic-get-gems-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('GEM SHOP'), findsOneWidget);
+    expect(find.byKey(const ValueKey('gem-shop-balance')), findsOneWidget);
+
+    await tester.tap(find.text('CLOSE'));
+    await tester.pumpAndSettle();
+    expect(find.text('COSMETIC SHOP'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'cosmetic purchase and equip show player-facing success feedback',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        AccountScopedPreferences.localKey(GemWallet.stateKey): '{"version":2,"balance":100,"dailyRewardDate":null,"dailyRewardIds":[],"purchases":{}}',
+      });
+      final driver = OrbitGameTestDriver();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: OrbitGamePage(
+            audioController: _ShopAudio(),
+            testDriver: driver,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await driver.flushProgress();
+      expect(driver.walletBalance, 100);
+
+      await tester.tap(find.byTooltip('Cosmetic shop'));
+      await tester.pumpAndSettle();
+      final emerald = find.byKey(const ValueKey('skin-option-emerald'));
+      await tester.ensureVisible(emerald);
+      await tester.tap(emerald);
+
+      // Wait for the purchase callback to publish its inline shop feedback.
+      final purchaseFeedback = find.text(
+        'Cosmetic purchased. Select it again to equip.',
+      );
+      for (
+        var attempt = 0;
+        attempt < 40 && purchaseFeedback.evaluate().isEmpty;
+        attempt++
+      ) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+
+      expect(find.byKey(const ValueKey('shop-feedback')), findsOneWidget);
+      expect(driver.walletBalance, 60);
+      expect(driver.skinUnlocked(ShipSkinId.emerald), isTrue);
+      expect(purchaseFeedback, findsOneWidget);
+
+      await tester.tap(emerald);
+      final equipFeedback = find.text('Cosmetic equipped.');
+      for (
+        var attempt = 0;
+        attempt < 40 && equipFeedback.evaluate().isEmpty;
+        attempt++
+      ) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(driver.selectedSkin, ShipSkinId.emerald);
+      expect(equipFeedback, findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'cosmetic with insufficient Gems stays unavailable without changing balance',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        AccountScopedPreferences.localKey(GemWallet.stateKey): '{"version":4,"balance":20,"dailyRewardLedger":[],"purchases":{},"verifiedPurchaseTransactions":[]}',
+      });
+      final driver = OrbitGameTestDriver();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: OrbitGamePage(
+            audioController: _ShopAudio(),
+            testDriver: driver,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await driver.flushProgress();
+
+      await tester.tap(find.byTooltip('Cosmetic shop'));
+      await tester.pumpAndSettle();
+      final emerald = find.byKey(const ValueKey('skin-option-emerald'));
+      await tester.ensureVisible(emerald);
+
+      final button = tester.widget<OutlinedButton>(emerald);
+      expect(button.onPressed, isNull);
+      expect(find.text('NEED 20 MORE'), findsOneWidget);
+      expect(driver.walletBalance, 20);
+      expect(driver.skinUnlocked(ShipSkinId.emerald), isFalse);
+      expect(find.byKey(const ValueKey('shop-feedback')), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'rapid repeated cosmetic purchase taps are locked while purchase is pending',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        AccountScopedPreferences.localKey(GemWallet.stateKey): '{"version":4,"balance":100,"dailyRewardLedger":[],"purchases":{},"verifiedPurchaseTransactions":[]}',
+      });
+      final purchaseWrite = Completer<bool>();
+      var walletWriteCount = 0;
+      final driver = OrbitGameTestDriver(
+        walletWriteString: (preferences, key, value) {
+          walletWriteCount++;
+          return purchaseWrite.future.then(
+            (shouldPersist) =>
+                shouldPersist ? preferences.setString(key, value) : false,
+          );
+        },
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: OrbitGamePage(
+            audioController: _ShopAudio(),
+            testDriver: driver,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await driver.flushProgress();
+
+      await tester.tap(find.byTooltip('Cosmetic shop'));
+      await tester.pumpAndSettle();
+      final emerald = find.byKey(const ValueKey('skin-option-emerald'));
+      await tester.ensureVisible(emerald);
+
+      // Invoke the same callback twice before the first persisted write completes.
+      final onPressed = tester.widget<OutlinedButton>(emerald).onPressed!;
+      onPressed();
+      onPressed();
+      await tester.pump();
+
+      expect(walletWriteCount, 1);
+      expect(find.text('PURCHASING...'), findsOneWidget);
+      expect(tester.widget<OutlinedButton>(emerald).onPressed, isNull);
+      expect(driver.walletBalance, 100);
+      expect(driver.skinUnlocked(ShipSkinId.emerald), isFalse);
+
+      purchaseWrite.complete(true);
+      final purchaseFeedback = find.text(
+        'Cosmetic purchased. Select it again to equip.',
+      );
+      for (
+        var attempt = 0;
+        attempt < 40 && purchaseFeedback.evaluate().isEmpty;
+        attempt++
+      ) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+
+      expect(walletWriteCount, 1);
+      expect(driver.walletBalance, 60);
+      expect(driver.skinUnlocked(ShipSkinId.emerald), isTrue);
+      expect(purchaseFeedback, findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }
 
 void _expectPreviewScene(WidgetTester tester, String skinIds) {
