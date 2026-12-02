@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'account_scoped_preferences.dart';
+import 'cosmetics_ownership_store.dart';
 import 'local_data_preflight.dart' show GemKeys, SurvivalKeys;
 import 'player_identity.dart';
 import 'player_statistics.dart';
@@ -72,6 +73,7 @@ final class PlayerSyncRawPreferenceValue {
 
   final String key;
   final bool isPresent;
+
   /// `missing`, `null`, `string`, `boolean`, `integer`, `double`, or
   /// `stringList`, reflecting the value exposed by SharedPreferences.
   final String runtimeTypeName;
@@ -131,6 +133,7 @@ final class PlayerSyncRawSnapshot {
     ],
     RecoveryDomain.inventory: [
       GemKeys.state,
+      CosmeticsOwnershipStore.stateKey,
       SkinStore.selectedSkinKey,
       AppearanceStore.selectedOrbitKey,
       AppearanceStore.selectedCoreKey,
@@ -168,13 +171,12 @@ class PlayerSyncRawSnapshotVerificationResult {
   factory PlayerSyncRawSnapshotVerificationResult.verified({
     int? snapshotVersion,
     PlayerSyncRawSnapshotScopeKind? scopeKind,
-  }) =>
-      PlayerSyncRawSnapshotVerificationResult._(
-        true,
-        null,
-        snapshotVersion: snapshotVersion,
-        scopeKind: scopeKind,
-      );
+  }) => PlayerSyncRawSnapshotVerificationResult._(
+    true,
+    null,
+    snapshotVersion: snapshotVersion,
+    scopeKind: scopeKind,
+  );
   factory PlayerSyncRawSnapshotVerificationResult.failed(
     PlayerSyncRawSnapshotVerificationFailure failure,
   ) => PlayerSyncRawSnapshotVerificationResult._(false, failure);
@@ -359,7 +361,8 @@ final class PlayerSyncRawSnapshotCatalog {
     return PlayerSyncRawSnapshotInspection(
       recordId: recordId,
       expectedDomain: domain,
-      status: verification.failure ==
+      status:
+          verification.failure ==
               PlayerSyncRawSnapshotVerificationFailure.checksumMismatch
           ? PlayerSyncRawSnapshotInspectionStatus.corrupted
           : PlayerSyncRawSnapshotInspectionStatus.invalid,
@@ -764,7 +767,13 @@ abstract final class PlayerSyncRawSnapshotVerifier {
     }
     final map = Map<String, Object?>.from(decoded);
     const fields = {
-      'version', 'scopeId', 'scopeKind', 'domain', 'recordId', 'keys', 'checksum',
+      'version',
+      'scopeId',
+      'scopeKind',
+      'domain',
+      'recordId',
+      'keys',
+      'checksum',
     };
     if (map.keys.toSet().length != fields.length ||
         !map.keys.toSet().containsAll(fields) ||
@@ -890,7 +899,8 @@ final class PlayerSyncRawSnapshotCapture {
         entries: entries,
       );
       try {
-        snapshot.serialize(); // Ensure the complete captured image is encodable.
+        snapshot
+            .serialize(); // Ensure the complete captured image is encodable.
       } on Object {
         return PlayerSyncRawSnapshotResult.failed(
           PlayerSyncRawSnapshotFailure.serializationFailed,
@@ -951,7 +961,8 @@ bool _validRawValue(String type, bool present, Map<String, dynamic> item) {
     'boolean' => value is bool,
     'integer' => value is int,
     'double' => value is double,
-    'stringList' => value is List && value.every((element) => element is String),
+    'stringList' =>
+      value is List && value.every((element) => element is String),
     _ => false,
   };
 }

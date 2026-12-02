@@ -6,6 +6,7 @@ import 'package:orbit_dash/account_scoped_preferences.dart';
 import 'package:orbit_dash/audio/game_audio_manager.dart';
 import 'package:orbit_dash/daily_challenges.dart';
 import 'package:orbit_dash/cloud_inventory_sync_service.dart';
+import 'package:orbit_dash/cosmetics_ownership_store.dart';
 import 'package:orbit_dash/player_sync_mappers.dart';
 import 'package:orbit_dash/data/player/player_lifecycle_coordinator.dart';
 import 'package:orbit_dash/firebase_player_identity.dart';

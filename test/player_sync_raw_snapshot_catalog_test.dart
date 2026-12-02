@@ -16,8 +16,8 @@ void main() {
   group('PlayerSyncRawSnapshotCatalog', () {
     test('returns a complete empty catalog', () async {
       const uid = 'empty-catalog-user';
-      final store = _fakeStore(uid, RecoveryDomain.progress);
 
+      final store = _fakeStore(uid, RecoveryDomain.progress);
       final result = await _catalog(uid, RecoveryDomain.progress, store).inspect();
 
       expect(result.status, PlayerSyncRawSnapshotCatalogStatus.complete);

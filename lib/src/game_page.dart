@@ -202,6 +202,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
   late final SkinStore _skinStore;
   late final AppearanceStore _appearanceStore;
   late final GemWallet _wallet;
+  late final CosmeticsOwnershipStore _cosmeticsOwnershipStore;
   late final GemPurchaseService? _gemPurchaseService;
   late final CloudInventorySyncService? _cloudInventorySyncService;
   bool get _debugCosmeticTestingEnabled => isDebugCosmeticTestingEnabled(
@@ -277,6 +278,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
       playerId: _playerId,
       writeString: widget.testDriver?.walletWriteString,
     );
+    _cosmeticsOwnershipStore = CosmeticsOwnershipStore(playerId: _playerId);
     _gemPurchaseService = _createGemPurchaseService(
       widget.session?.identity.id,
     );
@@ -339,7 +341,8 @@ class _OrbitGamePageState extends State<OrbitGamePage>
       readSelectedCore: () => _activeCoreSkin,
       readSelectedTrail: () => _activeTrailSkin,
       readSkinUnlocked: (id) =>
-          id == ShipSkinId.defaultSkin || _wallet.owns('ship.${id.name}'),
+          id == ShipSkinId.defaultSkin ||
+          _cosmeticsOwnershipStore.owns('ship.${id.name}'),
       flushProgress: _flushProgress,
       enqueueFeatureWrite: _queueFeatureWrite,
       readPreflightSnapshot: () => _localDataInventory,
@@ -422,12 +425,17 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     await _loadAchievements();
     try {
       await _wallet.load();
+      await _cosmeticsOwnershipStore.load(legacyWallet: _wallet);
       if (!_achievementsLoaded) {
         throw StateError('Lifetime gem progress is unavailable.');
       }
       await _statisticsStore.load();
-      await _skinStore.load(ownedItemIds: _wallet.purchasedItemIds);
-      await _appearanceStore.load(ownedItemIds: _wallet.purchasedItemIds);
+      await _skinStore.load(
+        ownedItemIds: _cosmeticsOwnershipStore.ownedItemIds,
+      );
+      await _appearanceStore.load(
+        ownedItemIds: _cosmeticsOwnershipStore.ownedItemIds,
+      );
       if (mounted) {
         setState(() {
           _featureStoresLoaded = true;
@@ -471,6 +479,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
 
     const requiredDomains = [
       LocalDataDomain.gemWallet,
+      LocalDataDomain.cosmeticsOwnership,
       LocalDataDomain.skin,
       LocalDataDomain.appearance,
     ];
@@ -482,6 +491,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     }
 
     return _wallet.isLoaded &&
+        _cosmeticsOwnershipStore.isLoaded &&
         _skinStore.isLoaded &&
         _appearanceStore.isLoaded &&
         _wallet.playerId == _playerId &&
@@ -500,7 +510,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
 
     try {
       final localInventory = PlayerSyncMappers.inventory(
-        wallet: _wallet,
+        ownershipStore: _cosmeticsOwnershipStore,
         shipStore: _skinStore,
         appearanceStore: _appearanceStore,
       );
@@ -544,6 +554,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     await _skinStore.flush();
     await _appearanceStore.flush();
     await _wallet.flush();
+    await _cosmeticsOwnershipStore.flush();
     await _dailyChallengeStore.flush();
     if (_featureWriteFailures.isNotEmpty) {
       final failure = _featureWriteFailures.removeAt(0);
@@ -1078,7 +1089,9 @@ class _OrbitGamePageState extends State<OrbitGamePage>
       return;
     }
     final skin = shipSkins.firstWhere((item) => item.id == id);
-    final owned = id == ShipSkinId.defaultSkin || _wallet.owns(skin.itemId);
+    final owned =
+        id == ShipSkinId.defaultSkin ||
+        _cosmeticsOwnershipStore.owns(skin.itemId);
     if (!owned) {
       await _purchaseSkin(skin);
       return;
@@ -1086,7 +1099,10 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     try {
       final selected = await _skinStore.select(
         id,
-        ownedItemIds: {'ship.defaultSkin', ..._wallet.purchasedItemIds},
+        ownedItemIds: {
+          'ship.defaultSkin',
+          ..._cosmeticsOwnershipStore.ownedItemIds,
+        },
       );
       if (!mounted) return;
       if (selected) {
@@ -1107,8 +1123,23 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     }
   }
 
+  Future<bool> _purchaseCosmetic({
+    required String itemId,
+    required int price,
+  }) async {
+    // Recover safely if the wallet write succeeded but ownership persistence
+    // failed on the previous attempt. Never charge the same item twice.
+    if (!_wallet.purchasedItemIds.contains(itemId)) {
+      final charged = await _wallet.purchase(itemId: itemId, price: price);
+      if (!charged) return false;
+    }
+    return _cosmeticsOwnershipStore.grantPurchasedItem(itemId);
+  }
+
   Future<void> _purchaseSkin(ShipSkin skin) async {
-    if (_purchaseInProgress || skin.price <= 0 || _wallet.owns(skin.itemId)) {
+    if (_purchaseInProgress ||
+        skin.price <= 0 ||
+        _cosmeticsOwnershipStore.owns(skin.itemId)) {
       return;
     }
     _clearShopFeedback();
@@ -1116,7 +1147,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     _purchasingItemId = skin.itemId;
     if (mounted) setState(() {});
     try {
-      final purchased = await _wallet.purchase(
+      final purchased = await _purchaseCosmetic(
         itemId: skin.itemId,
         price: skin.price,
       );
@@ -1133,7 +1164,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     } catch (error) {
       debugPrint('Failed to purchase ship skin: $error');
       _showShopFeedback(
-        'Purchase failed. Your Gems were not deducted. Please try again.',
+        'Could not finish saving cosmetic ownership. Retry; recorded purchases will not be charged again.',
         isError: true,
       );
     } finally {
@@ -1149,14 +1180,15 @@ class _OrbitGamePageState extends State<OrbitGamePage>
       return;
     }
     final skin = orbitSkins.firstWhere((item) => item.id == id);
-    if (id != OrbitSkinId.defaultOrbit && !_wallet.owns(skin.itemId)) {
+    if (id != OrbitSkinId.defaultOrbit &&
+        !_cosmeticsOwnershipStore.owns(skin.itemId)) {
       if (_purchaseInProgress) return;
       _clearShopFeedback();
       _purchaseInProgress = true;
       _purchasingItemId = skin.itemId;
       if (mounted) setState(() {});
       try {
-        final purchased = await _wallet.purchase(
+        final purchased = await _purchaseCosmetic(
           itemId: skin.itemId,
           price: skin.price,
         );
@@ -1173,7 +1205,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
       } catch (error) {
         debugPrint('Failed to purchase orbit skin: $error');
         _showShopFeedback(
-          'Purchase failed. Your Gems were not deducted. Please try again.',
+          'Could not finish saving cosmetic ownership. Retry; recorded purchases will not be charged again.',
           isError: true,
         );
       } finally {
@@ -1186,7 +1218,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     try {
       final selected = await _appearanceStore.selectOrbit(
         id,
-        ownedItemIds: _wallet.purchasedItemIds,
+        ownedItemIds: _cosmeticsOwnershipStore.ownedItemIds,
       );
       if (!mounted) return;
       if (selected) {
@@ -1213,14 +1245,15 @@ class _OrbitGamePageState extends State<OrbitGamePage>
       return;
     }
     final skin = coreSkins.firstWhere((item) => item.id == id);
-    if (id != CoreSkinId.defaultCore && !_wallet.owns(skin.itemId)) {
+    if (id != CoreSkinId.defaultCore &&
+        !_cosmeticsOwnershipStore.owns(skin.itemId)) {
       if (_purchaseInProgress) return;
       _clearShopFeedback();
       _purchaseInProgress = true;
       _purchasingItemId = skin.itemId;
       if (mounted) setState(() {});
       try {
-        final purchased = await _wallet.purchase(
+        final purchased = await _purchaseCosmetic(
           itemId: skin.itemId,
           price: skin.price,
         );
@@ -1237,7 +1270,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
       } catch (error) {
         debugPrint('Failed to purchase core skin: $error');
         _showShopFeedback(
-          'Purchase failed. Your Gems were not deducted. Please try again.',
+          'Could not finish saving cosmetic ownership. Retry; recorded purchases will not be charged again.',
           isError: true,
         );
       } finally {
@@ -1250,7 +1283,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     try {
       final selected = await _appearanceStore.selectCore(
         id,
-        ownedItemIds: _wallet.purchasedItemIds,
+        ownedItemIds: _cosmeticsOwnershipStore.ownedItemIds,
       );
       if (!mounted) return;
       if (selected) {
@@ -1277,14 +1310,15 @@ class _OrbitGamePageState extends State<OrbitGamePage>
       return;
     }
     final skin = trailSkins.firstWhere((item) => item.id == id);
-    if (id != TrailSkinId.classic && !_wallet.owns(skin.itemId)) {
+    if (id != TrailSkinId.classic &&
+        !_cosmeticsOwnershipStore.owns(skin.itemId)) {
       if (_purchaseInProgress) return;
       _clearShopFeedback();
       _purchaseInProgress = true;
       _purchasingItemId = skin.itemId;
       if (mounted) setState(() {});
       try {
-        final purchased = await _wallet.purchase(
+        final purchased = await _purchaseCosmetic(
           itemId: skin.itemId,
           price: skin.price,
         );
@@ -1301,7 +1335,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
       } catch (error) {
         debugPrint('Failed to purchase trail skin: $error');
         _showShopFeedback(
-          'Purchase failed. Your Gems were not deducted. Please try again.',
+          'Could not finish saving cosmetic ownership. Retry; recorded purchases will not be charged again.',
           isError: true,
         );
       } finally {
@@ -1314,7 +1348,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     try {
       final selected = await _appearanceStore.selectTrail(
         id,
-        ownedItemIds: _wallet.purchasedItemIds,
+        ownedItemIds: _cosmeticsOwnershipStore.ownedItemIds,
       );
       if (!mounted) return;
       if (selected) {
@@ -2346,7 +2380,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
                 owned:
                     _debugCosmeticTestingEnabled ||
                     skin.id == OrbitSkinId.defaultOrbit ||
-                    _wallet.owns(skin.itemId),
+                    _cosmeticsOwnershipStore.owns(skin.itemId),
                 selected: _activeOrbitSkin == skin.id,
                 accent: _orbitColor(skin.id),
                 temporaryTesting: _debugCosmeticTestingEnabled,
@@ -2381,7 +2415,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
                 owned:
                     _debugCosmeticTestingEnabled ||
                     skin.id == CoreSkinId.defaultCore ||
-                    _wallet.owns(skin.itemId),
+                    _cosmeticsOwnershipStore.owns(skin.itemId),
                 selected: _activeCoreSkin == skin.id,
                 accent: _coreColor(skin.id),
                 temporaryTesting: _debugCosmeticTestingEnabled,
@@ -2416,7 +2450,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
                 owned:
                     _debugCosmeticTestingEnabled ||
                     skin.id == TrailSkinId.classic ||
-                    _wallet.owns(skin.itemId),
+                    _cosmeticsOwnershipStore.owns(skin.itemId),
                 selected: _activeTrailSkin == skin.id,
                 accent: _trailColor(skin.id),
                 temporaryTesting: _debugCosmeticTestingEnabled,
@@ -2722,7 +2756,7 @@ class _OrbitGamePageState extends State<OrbitGamePage>
     final owned =
         _debugCosmeticTestingEnabled ||
         skin.id == ShipSkinId.defaultSkin ||
-        _wallet.owns(skin.itemId);
+        _cosmeticsOwnershipStore.owns(skin.itemId);
     final selected = _activeShipSkin == skin.id;
     final canAfford = _wallet.balance >= skin.price;
     final isPurchasing =

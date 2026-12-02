@@ -3,11 +3,19 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'account_scoped_preferences.dart';
+import 'cosmetics_ownership_store.dart';
 import 'daily_challenges.dart' show isValidDailyChallengeEntry;
 import 'gem_wallet.dart';
 import 'local_data_validation.dart';
 import 'player_sync_contracts.dart' show PlayerSyncInventory;
-import 'skins.dart' show ShipSkinId, OrbitSkinId, CoreSkinId, TrailSkinId, OrbitSkinIdentity, CoreSkinIdentity;
+import 'skins.dart'
+    show
+        ShipSkinId,
+        OrbitSkinId,
+        CoreSkinId,
+        TrailSkinId,
+        OrbitSkinIdentity,
+        CoreSkinIdentity;
 
 /// Availability of one locally persisted player-data domain.
 enum LocalDataPresence { missing, present, invalid }
@@ -39,6 +47,7 @@ class LocalSyncPresenceSnapshot {
 /// Stable identifiers for the local domains inspected before store loading.
 enum LocalDataDomain {
   gemWallet,
+  cosmeticsOwnership,
   statistics,
   achievements,
   dailyChallenges,
@@ -202,7 +211,9 @@ LocalSyncPresenceSnapshot _classifySyncPresence(
     if (results.any((result) => result.presence == LocalDataPresence.invalid)) {
       return LocalSyncDomainStatus.invalid;
     }
-    if (results.every((result) => result.presence == LocalDataPresence.missing)) {
+    if (results.every(
+      (result) => result.presence == LocalDataPresence.missing,
+    )) {
       return LocalSyncDomainStatus.missing;
     }
     return LocalSyncDomainStatus.valid;
@@ -226,8 +237,7 @@ LocalSyncPresenceSnapshot _classifySyncPresence(
   final invalidProgress = presentProgressFields.any((field) {
     final value = progressValues[field];
     if (field == StatsKeys.maxOrbit) {
-      return value == null ||
-          !LocalDataValidation.isValidMaxOrbit(value);
+      return value == null || !LocalDataValidation.isValidMaxOrbit(value);
     }
     return value is! int ||
         value < 0 ||
@@ -241,6 +251,7 @@ LocalSyncPresenceSnapshot _classifySyncPresence(
 
   var inventory = classify([
     LocalDataDomain.gemWallet,
+    LocalDataDomain.cosmeticsOwnership,
     LocalDataDomain.skin,
     LocalDataDomain.appearance,
   ]);
@@ -259,13 +270,20 @@ LocalSyncPresenceSnapshot _classifySyncPresence(
       }
     }
 
+    final rawOwnership =
+        rawValues[LocalDataDomain.cosmeticsOwnership]?[CosmeticsOwnershipStore
+            .stateKey];
+    final persistedOwnership = _decodeOwnershipIds(rawOwnership);
     final ownedItemIds = <String>{
       ...PlayerSyncInventory.defaultItemIds,
-      ...purchases.keys,
+      ...purchases.keys.where(PlayerSyncInventory.catalogSlots.containsKey),
+      ...?persistedOwnership,
     };
-    final hasUnknownOwnedItems = purchases.keys.any(
-      (id) => !PlayerSyncInventory.catalogSlots.containsKey(id),
-    );
+    final hasUnknownOwnedItems =
+        purchases.keys.any(
+          (id) => !PlayerSyncInventory.catalogSlots.containsKey(id),
+        ) ||
+        persistedOwnership == null && rawOwnership != null;
     if (hasUnknownOwnedItems) {
       inventory = LocalSyncDomainStatus.unprojectable;
     } else {
@@ -279,16 +297,12 @@ LocalSyncPresenceSnapshot _classifySyncPresence(
 
       final equippedItemIds = <String>[
         'ship.${rawSkin ?? ShipSkinId.defaultSkin.name}',
-        (OrbitSkinId.values
-                .firstWhere(
-                  (id) => id.name == (rawOrbit ?? OrbitSkinId.defaultOrbit.name),
-                ))
-            .itemId,
-        (CoreSkinId.values
-                .firstWhere(
-                  (id) => id.name == (rawCore ?? CoreSkinId.defaultCore.name),
-                ))
-            .itemId,
+        (OrbitSkinId.values.firstWhere(
+          (id) => id.name == (rawOrbit ?? OrbitSkinId.defaultOrbit.name),
+        )).itemId,
+        (CoreSkinId.values.firstWhere(
+          (id) => id.name == (rawCore ?? CoreSkinId.defaultCore.name),
+        )).itemId,
         'trail.${rawTrail ?? TrailSkinId.classic.name}',
       ];
       if (equippedItemIds.any((id) => !ownedItemIds.contains(id))) {
@@ -332,6 +346,9 @@ class _DomainSpec {
 
 final _domainSpecs = <_DomainSpec>[
   _DomainSpec(LocalDataDomain.gemWallet, [GemKeys.state], _wallet),
+  _DomainSpec(LocalDataDomain.cosmeticsOwnership, [
+    CosmeticsOwnershipStore.stateKey,
+  ], _cosmeticsOwnership),
   _DomainSpec(LocalDataDomain.statistics, StatsKeys.all, _statistics),
   _DomainSpec(LocalDataDomain.achievements, AchievementKeys.all, _achievements),
   _DomainSpec(LocalDataDomain.dailyChallenges, [DailyKeys.state], _daily),
@@ -413,6 +430,7 @@ abstract final class SurvivalKeys {
 
 final Map<LocalDataDomain, List<String>> _legacyNames = {
   LocalDataDomain.gemWallet: [GemKeys.state],
+  LocalDataDomain.cosmeticsOwnership: [CosmeticsOwnershipStore.stateKey],
   LocalDataDomain.statistics: [...StatsKeys.all, 'orbit_dash_unlocked_stage'],
   LocalDataDomain.achievements: AchievementKeys.all,
   LocalDataDomain.dailyChallenges: [DailyKeys.state],
@@ -620,6 +638,91 @@ LocalDataDomainResult _wallet(Map<String, Object?> values) {
       present: [key],
       issue: 'invalidShape',
     );
+  }
+}
+
+LocalDataDomainResult _cosmeticsOwnership(Map<String, Object?> values) {
+  final key = CosmeticsOwnershipStore.stateKey;
+  final raw = values[key];
+  if (raw == null) return _result(LocalDataPresence.missing);
+  if (raw is! String) {
+    return _result(
+      LocalDataPresence.invalid,
+      present: [key],
+      issue: 'wrongType',
+    );
+  }
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map<String, dynamic> ||
+        decoded.keys.toSet().length != 2 ||
+        !decoded.keys.toSet().containsAll(const {'version', 'ownedItemIds'}) ||
+        decoded['version'] != CosmeticsOwnershipStore.schemaVersion ||
+        decoded['ownedItemIds'] is! List) {
+      return _result(
+        LocalDataPresence.invalid,
+        present: [key],
+        issue: 'invalidShape',
+      );
+    }
+    final ids = decoded['ownedItemIds'] as List;
+    final owned = <String>{};
+    if (ids.any(
+      (id) =>
+          id is! String ||
+          !PlayerSyncInventory.catalogSlots.containsKey(id) ||
+          !owned.add(id),
+    )) {
+      return _result(
+        LocalDataPresence.invalid,
+        present: [key],
+        issue: 'invalidOwnership',
+      );
+    }
+    if (!owned.containsAll(PlayerSyncInventory.defaultItemIds)) {
+      return _result(
+        LocalDataPresence.invalid,
+        present: [key],
+        issue: 'missingDefaults',
+      );
+    }
+    return _result(
+      LocalDataPresence.present,
+      present: [key],
+      version: CosmeticsOwnershipStore.schemaVersion,
+    );
+  } on FormatException {
+    return _result(
+      LocalDataPresence.invalid,
+      present: [key],
+      issue: 'invalidJson',
+    );
+  }
+}
+
+Set<String>? _decodeOwnershipIds(Object? raw) {
+  if (raw == null) return <String>{};
+  if (raw is! String) return null;
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map<String, dynamic> ||
+        decoded['version'] != CosmeticsOwnershipStore.schemaVersion ||
+        decoded['ownedItemIds'] is! List) {
+      return null;
+    }
+    final ids = decoded['ownedItemIds'] as List;
+    final result = <String>{};
+    for (final id in ids) {
+      if (id is! String ||
+          !PlayerSyncInventory.catalogSlots.containsKey(id) ||
+          !result.add(id)) {
+        return null;
+      }
+    }
+    if (!result.containsAll(PlayerSyncInventory.defaultItemIds)) return null;
+    return result;
+  } on FormatException {
+    return null;
   }
 }
 

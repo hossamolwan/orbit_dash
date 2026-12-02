@@ -234,6 +234,6 @@ extension on CosmeticShopCategory {
 }
 
 Color _trailColor(TrailSkinId skin) => Color(trailVisualStyles[skin]!.color);
-
 Color _skinColor(ShipSkinId skin) => Color(shipVisualStyles[skin]!.color);
+
 

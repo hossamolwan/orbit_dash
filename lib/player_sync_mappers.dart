@@ -1,4 +1,4 @@
-import 'gem_wallet.dart';
+import 'cosmetics_ownership_store.dart';
 import 'player_statistics.dart';
 import 'player_sync_contracts.dart';
 import 'skins.dart';
@@ -32,15 +32,23 @@ abstract final class PlayerSyncMappers {
   /// Projects catalog-backed cosmetic ownership and equipped slots without
   /// changing wallet, preferences, or store state.
   static PlayerSyncInventory inventory({
-    required GemWallet wallet,
+    required CosmeticsOwnershipStore ownershipStore,
     required SkinStore shipStore,
     required AppearanceStore appearanceStore,
   }) {
-    if (!wallet.isLoaded || !shipStore.isLoaded || !appearanceStore.isLoaded) {
-      throw StateError('Wallet and cosmetic stores must be loaded before mapping.');
+    if (!ownershipStore.isLoaded ||
+        !shipStore.isLoaded ||
+        !appearanceStore.isLoaded) {
+      throw StateError(
+        'Ownership and cosmetic stores must be loaded before mapping.',
+      );
+    }
+    if (ownershipStore.playerId != shipStore.playerId ||
+        ownershipStore.playerId != appearanceStore.playerId) {
+      throw StateError('Cosmetic stores must use the same player UID.');
     }
     final owned = <String>{
-      ...wallet.purchasedItemIds,
+      ...ownershipStore.ownedItemIds,
       ...PlayerSyncInventory.defaultItemIds,
     };
     return PlayerSyncInventory(

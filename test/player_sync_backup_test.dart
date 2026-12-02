@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:orbit_dash/account_scoped_preferences.dart';
+import 'package:orbit_dash/cosmetics_ownership_store.dart';
 import 'package:orbit_dash/gem_wallet.dart';
 import 'package:orbit_dash/player_identity.dart';
 import 'package:orbit_dash/player_statistics.dart';
@@ -66,17 +67,19 @@ void main() {
       () async {
         const uid = 'inventory-user';
         final wallet = GemWallet(playerId: uid);
+        final ownership = CosmeticsOwnershipStore(playerId: uid);
         final ship = SkinStore(playerId: uid);
         final appearance = AppearanceStore(playerId: uid);
         await wallet.load();
-        await ship.load();
-        await appearance.load();
+        await ownership.load(legacyWallet: wallet);
+        await ship.load(ownedItemIds: ownership.ownedItemIds);
+        await appearance.load(ownedItemIds: ownership.ownedItemIds);
         final storage = _MemoryRecoveryStore(uid, RecoveryDomain.inventory);
         final recordId = RecoveryRecordId('inventory-backup-1');
 
         final result = await _creator(uid, storage).createInventory(
           recordId: recordId,
-          wallet: wallet,
+          ownershipStore: ownership,
           shipStore: ship,
           appearanceStore: appearance,
         );
@@ -108,12 +111,14 @@ void main() {
       );
       final statistics = PlayerStatisticsStore(playerId: uid);
       final wallet = GemWallet(playerId: uid);
+      final ownership = CosmeticsOwnershipStore(playerId: uid);
       final ship = SkinStore(playerId: uid);
       final appearance = AppearanceStore(playerId: uid);
       await statistics.load();
       await wallet.load();
-      await ship.load();
-      await appearance.load();
+      await ownership.load(legacyWallet: wallet);
+      await ship.load(ownedItemIds: ownership.ownedItemIds);
+      await appearance.load(ownedItemIds: ownership.ownedItemIds);
       final sharedId = RecoveryRecordId('same-id');
 
       final progressResult = await PlayerSyncBackupCreator(
@@ -126,7 +131,7 @@ void main() {
             recoveryStore: inventoryStore,
           ).createInventory(
             recordId: sharedId,
-            wallet: wallet,
+            ownershipStore: ownership,
             shipStore: ship,
             appearanceStore: appearance,
           );

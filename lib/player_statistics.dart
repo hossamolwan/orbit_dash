@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'account_scoped_preferences.dart';
 import 'local_data_validation.dart';
+import 'player_sync_contracts.dart';
 
 class PlayerStatisticsStore {
   PlayerStatisticsStore({
@@ -111,6 +112,67 @@ class PlayerStatisticsStore {
         _bestRun = best;
         _maxOrbit = orbit;
       });
+
+  /// Applies a reconciled sync snapshot without ever lowering local progress.
+  Future<void> applySyncProgress(PlayerSyncProgress progress) =>
+      _serialize(() async {
+        final preferences = await _loadPreferences();
+        if (!_loaded) await _loadFrom(preferences);
+
+        final nextRuns = _maxPersisted(
+          preferences,
+          runsStartedKey,
+          _runsStarted,
+          progress.runsStarted,
+        );
+        final nextLosses = _maxPersisted(
+          preferences,
+          lossesKey,
+          _losses,
+          progress.losses,
+        );
+        final nextShield = _maxPersisted(
+          preferences,
+          shieldAbsorptionsKey,
+          _shieldAbsorptions,
+          progress.shieldAbsorptions,
+        );
+        final nextBest = _maxPersisted(
+          preferences,
+          bestRunKey,
+          _bestRun,
+          progress.highScore,
+        );
+        final nextOrbit = _maxPersisted(
+          preferences,
+          maxOrbitKey,
+          _maxOrbit,
+          progress.maxOrbit,
+        );
+
+        await _setInt(preferences, runsStartedKey, nextRuns);
+        await _setInt(preferences, lossesKey, nextLosses);
+        await _setInt(preferences, shieldAbsorptionsKey, nextShield);
+        await _setInt(preferences, bestRunKey, nextBest);
+        await _setInt(preferences, maxOrbitKey, nextOrbit);
+
+        _runsStarted = nextRuns;
+        _losses = nextLosses;
+        _shieldAbsorptions = nextShield;
+        _bestRun = nextBest;
+        _maxOrbit = nextOrbit;
+      });
+
+  int _maxPersisted(
+    SharedPreferences preferences,
+    String key,
+    int current,
+    int incoming,
+  ) {
+    final persisted = _readCounter(preferences, key);
+    final memoryMax = current > incoming ? current : incoming;
+    return persisted > memoryMax ? persisted : memoryMax;
+  }
 
   /// Writes legacy campaign history without affecting Survival progression.
   Future<void> recordStageCompleted(int stage) => _serialize(() async {

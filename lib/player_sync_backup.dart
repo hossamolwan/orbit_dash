@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'account_scoped_preferences.dart';
-import 'gem_wallet.dart';
+import 'cosmetics_ownership_store.dart';
 import 'local_data_preflight.dart' show SurvivalKeys;
 import 'player_identity.dart';
 import 'player_statistics.dart';
@@ -275,7 +275,7 @@ final class PlayerSyncBackupCreator {
 
   Future<PlayerSyncBackupResult> createInventory({
     required RecoveryRecordId recordId,
-    required GemWallet wallet,
+    required CosmeticsOwnershipStore ownershipStore,
     required SkinStore shipStore,
     required AppearanceStore appearanceStore,
   }) async {
@@ -285,17 +285,19 @@ final class PlayerSyncBackupCreator {
     if (_recoveryStore.domain != RecoveryDomain.inventory) {
       return _result(PlayerSyncBackupStatus.domainMismatch, recordId);
     }
-    if (wallet.playerId != uid ||
+    if (ownershipStore.playerId != uid ||
         shipStore.playerId != uid ||
         appearanceStore.playerId != uid) {
       return _result(PlayerSyncBackupStatus.identityMismatch, recordId);
     }
-    if (!wallet.isLoaded || !shipStore.isLoaded || !appearanceStore.isLoaded) {
+    if (!ownershipStore.isLoaded ||
+        !shipStore.isLoaded ||
+        !appearanceStore.isLoaded) {
       return _result(PlayerSyncBackupStatus.invalidSnapshot, recordId);
     }
     try {
       await Future.wait([
-        wallet.flush(),
+        ownershipStore.flush(),
         shipStore.flush(),
         appearanceStore.flush(),
       ]);
@@ -305,7 +307,7 @@ final class PlayerSyncBackupCreator {
     late final PlayerSyncInventory snapshot;
     try {
       snapshot = PlayerSyncMappers.inventory(
-        wallet: wallet,
+        ownershipStore: ownershipStore,
         shipStore: shipStore,
         appearanceStore: appearanceStore,
       );
